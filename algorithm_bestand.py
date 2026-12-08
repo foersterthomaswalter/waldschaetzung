@@ -8,10 +8,13 @@ from qgis.PyQt.QtGui import QColor, QIcon
 from qgis.core import (
     QgsProcessing,
     QgsProcessingAlgorithm,
+    QgsProcessingParameterDefinition,
     QgsProcessingParameterFeatureSource,
     QgsProcessingParameterField,
     QgsProcessingParameterRasterLayer,
     QgsProcessingParameterNumber,
+    QgsProcessingParameterEnum,
+    QgsProcessingParameterBoolean,
     QgsProcessingParameterFolderDestination,
     QgsProcessingUtils,
     QgsVectorLayer,
@@ -20,35 +23,51 @@ from qgis.core import (
     QgsPointXY,
     QgsField,
     QgsSymbol,
-    QgsSymbolLayer,
     QgsProperty,
     QgsProject,
     QgsRendererRange,
     QgsGraduatedSymbolRenderer,
     QgsRendererCategory,
     QgsCategorizedSymbolRenderer,
-    QgsWkbTypes
+    QgsWkbTypes,
+    QgsEffectStack,
+    QgsDrawSourceEffect,
+    QgsDropShadowEffect
 )
-
-
 import processing
 
 class ForstTreeTopsVoronoi(QgsProcessingAlgorithm):
+    # =========================================================================
+    # 1. PARAMETER-KONSTANTEN
+    # =========================================================================
     INPUT_AOI = 'INPUT_AOI'
+    GST_FIELD = 'GST_FIELD'
     INPUT_NDOM = 'INPUT_NDOM'
+
     MIN_TREE_HEIGHT = 'MIN_TREE_HEIGHT'
     WINDOW_SIZE_M = 'WINDOW_SIZE_M'
     SNAP_DIST_M = 'SNAP_DIST_M'
     MAX_CROWN_RADIUS = 'MAX_CROWN_RADIUS'
-    BHD_FAKTOR_A = 'BHD_FAKTOR_A'
-    BHD_EXPONENT_B = 'BHD_EXPONENT_B'
-    FORMZAHL_F = 'FORMZAHL_F'
+
+    WALDTYP = 'WALDTYP'
+    HOEHENSTUFE = 'HOEHENSTUFE'
+    WUECHSIGKEIT = 'WUECHSIGKEIT'
+    USE_CROWN_BHD = 'USE_CROWN_BHD'
+    ERNTEVERLUST_PCT = 'ERNTEVERLUST_PCT'
+
     MIN_BESTAND_M2 = 'MIN_BESTAND_M2'
     PLENTER_RADIUS = 'PLENTER_RADIUS'
     PLENTER_MIN_CLASSES = 'PLENTER_MIN_CLASSES'
-    OUTPUT_FOLDER = 'OUTPUT_FOLDER'
-    GST_FIELD = 'GST_FIELD'
 
+    OUTPUT_FOLDER = 'OUTPUT_FOLDER'
+
+    WALDTYP_LISTE = ['Nadelwald', 'Laubwald', 'Mischwald']
+    HOEHENSTUFE_LISTE = ['Flachland / Tallage', 'Gebirge / Hochlage']
+    WUECHSIGKEIT_LISTE = ['Gut (wüchsig)', 'Mittel (standard)', 'Schlecht (geringwüchsig)']
+
+    # =========================================================================
+    # 2. METADATEN & UI-BESCHREIBUNG
+    # =========================================================================
     def tr(self, string):
         return QCoreApplication.translate('Processing', string)
 
@@ -59,7 +78,7 @@ class ForstTreeTopsVoronoi(QgsProcessingAlgorithm):
         return 'forsttreetopsvoronoi'
 
     def displayName(self):
-        return self.tr('Bestand: Stammzahl,Baumkrone und Bestandesklasse')
+        return self.tr('Bestand: Stammzahl, Baumkrone und Bestandesklasse')
 
     def icon(self):
         icon_path = os.path.join(os.path.dirname(__file__), 'bestand.png')
@@ -74,146 +93,163 @@ class ForstTreeTopsVoronoi(QgsProcessingAlgorithm):
     def shortHelpString(self):
         return self.tr(
             'Erkennt Baumwipfel (Tree Tops) über ein gleitendes Suchfenster, '
-            'berechnet Voronoi-Kronenflächen (inkl. BHD und VFM) und scheidet '
-            'ruhige Unterabteilungen (03_Bestandesklassen) ab einer Mindestfläche aus.'
+            'berechnet Voronoi-Kronenflächen, BHD (inkl. Kronenflächen-Allometrie), '
+            'VFM/EFM (nach Pollanschütz ÖWI) und scheidet Bestandesklassen aus.'
         )
+
+    # =========================================================================
+    # 3. EINGABEPARAMETER & DIALOG-ANORDNUNG
+    # =========================================================================
+    def add_advanced_param(self, param, decimals=2):
+        """Markiert einen Parameter als erweiterte Einstellung und setzt die Nachkommastellen."""
+        param.setFlags(param.flags() | QgsProcessingParameterDefinition.FlagAdvanced)
+        if isinstance(param, QgsProcessingParameterNumber) and param.dataType() == QgsProcessingParameterNumber.Double:
+            param.setMetadata({'widget_wrapper': {'decimals': decimals}})
+        self.addParameter(param)
 
     def initAlgorithm(self, config=None):
-        self.addParameter(
-            QgsProcessingParameterField(
-                self.GST_FIELD,
-                self.tr('Feld für Grundstücksnummer (GST)'),
-                parentLayerParameterName=self.INPUT_AOI,
-                type=QgsProcessingParameterField.Any,
-                optional=True
-            )
-        )
+        # --- 3.1 Haupt-Eingaben (immer sichtbar) ---
+        self.addParameter(QgsProcessingParameterFeatureSource(
+            self.INPUT_AOI,
+            self.tr('1. AOI / Grundstücke Layer'),
+            [QgsProcessing.TypeVectorPolygon]
+        ))
 
-        self.addParameter(
-            QgsProcessingParameterFeatureSource(
-                self.INPUT_AOI,
-                self.tr('AOI / Grundstücke Layer'),
-                list((QgsProcessing.TypeVectorPolygon,))
-            )
-        )
+        self.addParameter(QgsProcessingParameterField(
+            self.GST_FIELD,
+            self.tr('2. Feld für Grundstücksnummer/Bezeichnung'),
+            parentLayerParameterName=self.INPUT_AOI,
+            type=QgsProcessingParameterField.Any,
+            optional=True
+        ))
 
-        self.addParameter(
-            QgsProcessingParameterRasterLayer(
-                self.INPUT_NDOM,
-                self.tr('Normalhöhen-Raster (nDOM)')
-            )
-        )
+        self.addParameter(QgsProcessingParameterRasterLayer(
+            self.INPUT_NDOM,
+            self.tr('3. Normalhöhen-Raster (nDOM)')
+        ))
 
-        self.addParameter(
-            QgsProcessingParameterNumber(
-                self.MIN_TREE_HEIGHT,
-                self.tr('Mindesthöhe für Baumwipfel in Metern'),
-                type=QgsProcessingParameterNumber.Double,
-                defaultValue=2.0,
-                minValue=0.1
-            )
-        )
+        self.addParameter(QgsProcessingParameterFolderDestination(
+            self.OUTPUT_FOLDER,
+            self.tr('4. Zielordner für Ergebnisse')
+        ))
 
-        self.addParameter(
-            QgsProcessingParameterNumber(
-                self.WINDOW_SIZE_M,
-                self.tr('Sliding Window Size in Metern (Suchfenster-Durchmesser, z.B. 5.0 - 6.0 m)'),
-                type=QgsProcessingParameterNumber.Double,
-                defaultValue=5.5,
-                minValue=1.0
-            )
-        )
+        # --- 3.2 Erweiterte Parameter: Baumwipfel & Krone ---
+        self.add_advanced_param(QgsProcessingParameterNumber(
+            self.MIN_TREE_HEIGHT,
+            self.tr('── [Wipfel & Krone] Mindesthöhe für Baumwipfel (m)'),
+            type=QgsProcessingParameterNumber.Double,
+            defaultValue=2.0,
+            minValue=0.1
+        ))
 
-        self.addParameter(
-            QgsProcessingParameterNumber(
-                self.SNAP_DIST_M,
-                self.tr('Snap Distance in Metern (verschmilzt Doppelpunkte, max. halbe Fenstergröße)'),
-                type=QgsProcessingParameterNumber.Double,
-                defaultValue=2.5,
-                minValue=0.1
-            )
-        )
+        self.add_advanced_param(QgsProcessingParameterNumber(
+            self.WINDOW_SIZE_M,
+            self.tr('── [Wipfel & Krone] Suchfenster-Durchmesser / Sliding Window (m)'),
+            type=QgsProcessingParameterNumber.Double,
+            defaultValue=5.5,
+            minValue=1.0
+        ))
 
-        self.addParameter(
-            QgsProcessingParameterNumber(
-                self.MAX_CROWN_RADIUS,
-                self.tr('Maximaler Kronenradius in Metern (begrenzt Voronoi-Flächen auf Blößen)'),
-                type=QgsProcessingParameterNumber.Double,
-                defaultValue=8.0,
-                minValue=1.0
-            )
-        )
+        self.add_advanced_param(QgsProcessingParameterNumber(
+            self.SNAP_DIST_M,
+            self.tr('── [Wipfel & Krone] Snap Distance für Doppelwipfel (m, max. halbes Suchfenster)'),
+            type=QgsProcessingParameterNumber.Double,
+            defaultValue=2.5,
+            minValue=0.1
+        ))
 
-        self.addParameter(
-            QgsProcessingParameterNumber(
-                self.BHD_FAKTOR_A,
-                self.tr('BHD-Schätzung: Faktor a (Formel: a * Höhe ^ b | Nadelholz: 1.45, Laubholz: 1.75)'),
-                type=QgsProcessingParameterNumber.Double,
-                defaultValue=1.45,
-                minValue=0.1
-            )
-        )
+        self.add_advanced_param(QgsProcessingParameterNumber(
+            self.MAX_CROWN_RADIUS,
+            self.tr('── [Wipfel & Krone] Maximaler Kronenradius auf Blößen (m)'),
+            type=QgsProcessingParameterNumber.Double,
+            defaultValue=8.0,
+            minValue=1.0
+        ))
 
-        self.addParameter(
-            QgsProcessingParameterNumber(
-                self.BHD_EXPONENT_B,
-                self.tr('BHD-Schätzung: Exponent b (Formel: a * Höhe ^ b | Standard: 1.02)'),
-                type=QgsProcessingParameterNumber.Double,
-                defaultValue=1.02,
-                minValue=0.1
-            )
-        )
+        # --- 3.3 Erweiterte Parameter: Standort, BHD & Vorrat (VFM / EFM) ---
+        self.add_advanced_param(QgsProcessingParameterEnum(
+            self.WALDTYP,
+            self.tr('── [Standort & Vorrat] Waldtyp (steuert Allometrie & Pollanschütz-Formzahl)'),
+            options=self.WALDTYP_LISTE,
+            defaultValue=0
+        ))
 
-        self.addParameter(
-            QgsProcessingParameterNumber(
-                self.FORMZAHL_F,
-                self.tr('Unechte Formzahl f für VFM (Fichte/Tanne: 0.45, Buche: 0.48, Kiefer/Lärche: 0.43)'),
-                type=QgsProcessingParameterNumber.Double,
-                defaultValue=0.45,
-                minValue=0.1,
-                maxValue=1.0
-            )
-        )
+        self.add_advanced_param(QgsProcessingParameterEnum(
+            self.HOEHENSTUFE,
+            self.tr('── [Standort & Vorrat] Lage / Höhenstufe'),
+            options=self.HOEHENSTUFE_LISTE,
+            defaultValue=1
+        ))
 
-        self.addParameter(
-            QgsProcessingParameterNumber(
-                self.MIN_BESTAND_M2,
-                self.tr('Mindestgröße je Unterabteilung / Bestandesklasse in m² (Standard: 1000 m²)'),
-                type=QgsProcessingParameterNumber.Double,
-                defaultValue=1000.0,
-                minValue=0.0
-            )
-        )
+        self.add_advanced_param(QgsProcessingParameterEnum(
+            self.WUECHSIGKEIT,
+            self.tr('── [Standort & Vorrat] Wüchsigkeit / Bonität'),
+            options=self.WUECHSIGKEIT_LISTE,
+            defaultValue=1
+        ))
 
-        self.addParameter(
-            QgsProcessingParameterNumber(
-                self.PLENTER_RADIUS,
-                self.tr('Plenter-Suchradius in Metern (prüft Durchmischung der Wuchsklassen)'),
-                type=QgsProcessingParameterNumber.Double,
-                defaultValue=14.0,
-                minValue=2.0
-            )
-        )
+        self.add_advanced_param(QgsProcessingParameterBoolean(
+            self.USE_CROWN_BHD,
+            self.tr('── [Standort & Vorrat] Kronenfläche (kronen_m2) bei BHD einbeziehen (Freistand vs. Dichtstand)'),
+            defaultValue=True
+        ))
 
-        self.addParameter(
-            QgsProcessingParameterNumber(
-                self.PLENTER_MIN_CLASSES,
-                self.tr('Mindestanzahl verschiedener Wuchsklassen im Umkreis für "Plenterartig" (z.B. 3)'),
-                type=QgsProcessingParameterNumber.Integer,
-                defaultValue=3,
-                minValue=2,
-                maxValue=6
-            )
-        )
+        self.add_advanced_param(QgsProcessingParameterNumber(
+            self.ERNTEVERLUST_PCT,
+            self.tr('── [Standort & Vorrat] Ernteverlust für EFM in % (Rinde, Stock, Zopf)'),
+            type=QgsProcessingParameterNumber.Double,
+            defaultValue=15.0,
+            minValue=0.0,
+            maxValue=50.0
+        ))
 
-        self.addParameter(
-            QgsProcessingParameterFolderDestination(
-                self.OUTPUT_FOLDER,
-                self.tr('Zielordner für Ergebnisse')
-            )
-        )
+        # --- 3.4 Erweiterte Parameter: Bestandesklassen & Plenterwald ---
+        self.add_advanced_param(QgsProcessingParameterNumber(
+            self.MIN_BESTAND_M2,
+            self.tr('── [Bestandesklassen] Mindestfläche je Bestandesklasse (m²)'),
+            type=QgsProcessingParameterNumber.Double,
+            defaultValue=1000.0,
+            minValue=0.0
+        ), decimals=0)
+
+        self.add_advanced_param(QgsProcessingParameterNumber(
+            self.PLENTER_RADIUS,
+            self.tr('── [Bestandesklassen] Plenter-Suchradius für Durchmischung (m)'),
+            type=QgsProcessingParameterNumber.Double,
+            defaultValue=14.0,
+            minValue=2.0
+        ))
+
+        self.add_advanced_param(QgsProcessingParameterNumber(
+            self.PLENTER_MIN_CLASSES,
+            self.tr('── [Bestandesklassen] Mindestanzahl Wuchsklassen für "Plenterartig"'),
+            type=QgsProcessingParameterNumber.Integer,
+            defaultValue=3,
+            minValue=2,
+            maxValue=6
+        ))
+
+    # =========================================================================
+    # 4. HILFSMETHODEN
+    # =========================================================================
+    def run_alg(self, alg_id, params, context, feedback):
+        """Kurzform für processing.run als Child-Algorithmus."""
+        return processing.run(
+            alg_id,
+            params,
+            context=context,
+            feedback=feedback,
+            is_child_algorithm=True
+        ).get('OUTPUT')
+
+    def add_spatial_index(self, layer_path, context, feedback):
+        """Erstellt einen räumlichen Index für schnellere Verschneidungen ohne Warnmeldungen."""
+        if layer_path:
+            self.run_alg('native:createspatialindex', {'INPUT': layer_path}, context, feedback)
+        return layer_path
 
     def get_safe_gpkg_path(self, folder, base_name):
+        """Erzeugt einen eindeutigen GeoPackage-Dateipfad (falls Datei gesperrt ist, mit Zeitstempel)."""
         path = os.path.join(folder, f'{base_name}.gpkg')
         if os.path.exists(path):
             try:
@@ -223,22 +259,66 @@ class ForstTreeTopsVoronoi(QgsProcessingAlgorithm):
                 path = os.path.join(folder, f'{base_name}_{stamp}.gpkg')
         return path
 
-    def get_vec_layer(self, source):
-        if isinstance(source, QgsVectorLayer):
-            return source
-        return QgsVectorLayer(source, 'tmp', 'ogr')
+    def build_bhd_vfm_formulas(self, waldtyp_idx, hoehenstufe_idx, wuechsigkeit_idx, use_crown, ernteverlust_pct):
+        """Berechnet BHD, VFM (Pollanschütz ÖWI) und EFM anhand von Waldtyp, Lage und Wüchsigkeit."""
+        waldtyp_params = {
+            0: (1.42, 1.02, (0.46818, -0.013919, -28.213, 0.37474, -0.28875, 28.279, 0.0)),          # Nadelwald (Fi/Ta)
+            1: (1.70, 1.03, (0.686253, -0.0371508, -31.0674, -0.386321, 0.219462, 49.6136, -22.3719)), # Laubwald (Buche)
+            2: (1.52, 1.02, (0.55071, -0.02393, -26.161, 0.11326, -0.10965, 31.458, -6.2076)),        # Mischwald
+        }
+        base_a, b_val, coeffs = waldtyp_params.get(waldtyp_idx, waldtyp_params[0])
 
+        lage_faktor = 0.96 if hoehenstufe_idx == 0 else 1.08
+        bonitaet_faktoren = {0: 0.93, 1: 1.00, 2: 1.10}
+        bonitaet_faktor = bonitaet_faktoren.get(wuechsigkeit_idx, 1.00)
+
+        a_val = round(base_a * lage_faktor * bonitaet_faktor, 4)
+
+        if use_crown:
+            bhd_expr = (
+                f'round({a_val} * ("Baumhoehe" ^ {b_val}) * '
+                f'(clamp(0.4, coalesce("kronen_m2", 0.038 * ("Baumhoehe" ^ 2)) / '
+                f'max(1.0, 0.038 * ("Baumhoehe" ^ 2)), 2.5) ^ 0.18), 0)'
+            )
+        else:
+            bhd_expr = f'round({a_val} * ("Baumhoehe" ^ {b_val}), 0)'
+
+        b1, b2, b3, b4, b5, b6, b7 = coeffs
+        poll_expr = (
+            f'({b1} + ({b2} * (ln(max(1.05, "BHD" / 10.0)) ^ 2)) + '
+            f'({b3} / ("Baumhoehe" * 10.0)) + ({b4} / ("BHD" / 10.0)) + '
+            f'({b5} / (("BHD" / 10.0) ^ 2)) + ({b6} / (("BHD" / 10.0) * ("Baumhoehe" * 10.0))) + '
+            f'({b7} / ((("BHD" / 10.0) ^ 2) * ("Baumhoehe" * 10.0))))'
+        )
+        formzahl_expr = f'CASE WHEN "BHD" <= 10 THEN 0.50 ELSE clamp(0.32, {poll_expr}, 0.65) END'
+
+        vfm_expr = f'round((pi() / 4.0) * (("BHD" / 100.0) ^ 2) * "Baumhoehe" * ({formzahl_expr}), 2)'
+        efm_faktor = max(0.0, 1.0 - (ernteverlust_pct / 100.0))
+        efm_expr = f'round("VFM" * {efm_faktor}, 2)'
+
+        return bhd_expr, vfm_expr, efm_expr
+
+    # =========================================================================
+    # 5. HAUPTPROZESS (VERARBEITUNG)
+    # =========================================================================
     def processAlgorithm(self, parameters, context, feedback):
+        # ---------------------------------------------------------------------
+        # 5.1 Eingabeparameter einlesen & Pfade vorbereiten
+        # ---------------------------------------------------------------------
         ndom_layer = self.parameterAsRasterLayer(parameters, self.INPUT_NDOM, context)
         gst_fields = self.parameterAsFields(parameters, self.GST_FIELD, context)
-        gst_field = gst_fields.__getitem__(0) if gst_fields else ''
+        gst_field = gst_fields[0] if gst_fields else ''
         min_height = self.parameterAsDouble(parameters, self.MIN_TREE_HEIGHT, context)
         win_size_m = self.parameterAsDouble(parameters, self.WINDOW_SIZE_M, context)
         snap_dist_m = self.parameterAsDouble(parameters, self.SNAP_DIST_M, context)
         max_radius = self.parameterAsDouble(parameters, self.MAX_CROWN_RADIUS, context)
-        bhd_a = self.parameterAsDouble(parameters, self.BHD_FAKTOR_A, context)
-        bhd_b = self.parameterAsDouble(parameters, self.BHD_EXPONENT_B, context)
-        formzahl_f = self.parameterAsDouble(parameters, self.FORMZAHL_F, context)
+
+        waldtyp_idx = self.parameterAsEnum(parameters, self.WALDTYP, context)
+        hoehenstufe_idx = self.parameterAsEnum(parameters, self.HOEHENSTUFE, context)
+        wuechsigkeit_idx = self.parameterAsEnum(parameters, self.WUECHSIGKEIT, context)
+        use_crown_bhd = self.parameterAsBool(parameters, self.USE_CROWN_BHD, context)
+        ernteverlust_pct = self.parameterAsDouble(parameters, self.ERNTEVERLUST_PCT, context)
+
         min_bestand_m2 = self.parameterAsDouble(parameters, self.MIN_BESTAND_M2, context)
         plenter_radius = self.parameterAsDouble(parameters, self.PLENTER_RADIUS, context)
         plenter_min_cls = self.parameterAsInt(parameters, self.PLENTER_MIN_CLASSES, context)
@@ -252,87 +332,90 @@ class ForstTreeTopsVoronoi(QgsProcessingAlgorithm):
         treetops_path = self.get_safe_gpkg_path(out_folder, '01_Tree_Tops_Punkte')
         voronoi_path = self.get_safe_gpkg_path(out_folder, '02_Voronoi_Kronenflaechen')
         bestandes_path = self.get_safe_gpkg_path(out_folder, '03_Bestandesklassen')
-
         target_crs = ndom_layer.crs()
 
-        # AOI-Auswahl extrahieren, projizieren & reparieren
-        aoi_extracted = processing.run(
-            'native:savefeatures',
-            {
-                'INPUT': parameters.get(self.INPUT_AOI),
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
-
-        aoi_reprojected = processing.run(
-            'native:reprojectlayer',
-            {
-                'INPUT': aoi_extracted,
-                'TARGET_CRS': target_crs,
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
-
-        aoi_fixed = processing.run(
-            'native:fixgeometries',
-            {
-                'INPUT': aoi_reprojected,
-                'METHOD': 1,
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
-
-        # 0. Zuerst AOI-Puffer berechnen, damit wir NUR den kleinen AOI-Ausschnitt aus dem nDOM laden!
+        # ---------------------------------------------------------------------
+        # 5.2 AOI reparieren & nDOM-Ausschnitt zuschneiden
+        # ---------------------------------------------------------------------
         feedback.pushInfo('0. Schneide nDOM-Ausschnitt exakt auf AOI zu (Schnellmodus)...')
-        aoi_buffered = processing.run(
-            'native:buffer',
-            {
-                'INPUT': aoi_fixed,
-                'DISTANCE': max_radius + win_size_m,
-                'SEGMENTS': 5,
-                'END_CAP_STYLE': 0,
-                'JOIN_STYLE': 0,
-                'MITER_LIMIT': 2.0,
-                'DISSOLVE': True,
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
+        aoi_extracted = self.run_alg('native:savefeatures', {
+            'INPUT': parameters[self.INPUT_AOI],
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
 
-        # Rasterrechner läuft dank EXTENT nur im kleinen AOI-Rechteck (dauert < 1 Sekunde!)
-        ndom_subset = processing.run(
-            'native:rastercalc',
-            {
-                'EXPRESSION': f'"{ndom_layer.name()}@1"',
-                'LAYERS': list((ndom_layer,)),
-                'EXTENT': aoi_buffered,
-                'CELLSIZE': ndom_layer.rasterUnitsPerPixelX(),
-                'CRS': target_crs,
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
+        aoi_reprojected = self.run_alg('native:reprojectlayer', {
+            'INPUT': aoi_extracted,
+            'TARGET_CRS': target_crs,
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
 
-        # 1. Kleinen nDOM-Ausschnitt exakt auf gepufferte AOI-Maske zuschneiden
+        aoi_fixed = self.run_alg('native:fixgeometries', {
+            'INPUT': aoi_reprojected,
+            'METHOD': 1,
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
+        self.add_spatial_index(aoi_fixed, context, feedback)
+
+        # Grundstücksnummer/-bezeichnung ermitteln
+        aoi_source = self.parameterAsSource(parameters, self.INPUT_AOI, context)
+        avail_fields = [f.name() for f in aoi_source.fields()] if aoi_source else list()
+
+        chosen_col = ''
+        if gst_field and gst_field in avail_fields:
+            chosen_col = gst_field
+        elif 'GST' in avail_fields:
+            chosen_col = 'GST'
+        elif 'GNR' in avail_fields:
+            chosen_col = 'GNR'
+        elif 'GSTNR' in avail_fields:
+            chosen_col = 'GSTNR'
+
+        gst_expr = f'to_string("{chosen_col}")' if chosen_col else 'to_string($id)'
+
+        aoi_with_gst = self.run_alg('native:fieldcalculator', {
+            'INPUT': aoi_fixed,
+            'FIELD_NAME': 'GST',
+            'FIELD_TYPE': 2,
+            'FIELD_LENGTH': 50,
+            'FORMULA': gst_expr,
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
+        self.add_spatial_index(aoi_with_gst, context, feedback)
+
+        aoi_buffered = self.run_alg('native:buffer', {
+            'INPUT': aoi_fixed,
+            'DISTANCE': max_radius + win_size_m,
+            'SEGMENTS': 5,
+            'END_CAP_STYLE': 0,
+            'JOIN_STYLE': 0,
+            'MITER_LIMIT': 2.0,
+            'DISSOLVE': True,
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
+
+        ndom_subset = self.run_alg('native:rastercalc', {
+            'EXPRESSION': f'"{ndom_layer.name()}@1"',
+            'LAYERS': [ndom_layer],
+            'EXTENT': aoi_buffered,
+            'CELLSIZE': ndom_layer.rasterUnitsPerPixelX(),
+            'CRS': target_crs,
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
+
         feedback.pushInfo('1. Maskiere nDOM auf AOI-Grenze...')
-        ndom_clipped = processing.run(
-            'gdal:cliprasterbymasklayer',
-            {
-                'INPUT': ndom_subset,
-                'MASK': aoi_buffered,
-                'SOURCE_CRS': target_crs,
-                'TARGET_CRS': target_crs,
-                'CROP_TO_CUTLINE': True,
-                'KEEP_RESOLUTION': True,
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
+        ndom_clipped = self.run_alg('gdal:cliprasterbymasklayer', {
+            'INPUT': ndom_subset,
+            'MASK': aoi_buffered,
+            'SOURCE_CRS': target_crs,
+            'TARGET_CRS': target_crs,
+            'CROP_TO_CUTLINE': True,
+            'KEEP_RESOLUTION': True,
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
 
-        # 2. Gleitendes Maximum-Filter (Sliding Window)
+        # ---------------------------------------------------------------------
+        # 5.3 Baumwipfel über gleitendes Suchfenster (Sliding Window) erkennen
+        # ---------------------------------------------------------------------
         feedback.pushInfo(f'2. Berechne lokale Maxima (Sliding Window: {win_size_m} m, Snap: {snap_dist_m} m)...')
         ds = gdal.Open(ndom_clipped)
         band = ds.GetRasterBand(1)
@@ -341,7 +424,7 @@ class ForstTreeTopsVoronoi(QgsProcessingAlgorithm):
         gt = ds.GetGeoTransform()
         ds = None
 
-        pixel_size = abs(gt.__getitem__(1))
+        pixel_size = abs(gt[1])
         win_px = max(3, int(round(win_size_m / pixel_size)))
         if win_px % 2 == 0:
             win_px += 1
@@ -363,703 +446,575 @@ class ForstTreeTopsVoronoi(QgsProcessingAlgorithm):
 
         raw_pts_layer = QgsVectorLayer(f'Point?crs={target_crs.authid()}', 'raw_peaks', 'memory')
         prov = raw_pts_layer.dataProvider()
-        prov.addAttributes(list((QgsField('hoehe_m', QVariant.Double),)))
+        prov.addAttributes([QgsField('hoehe_m', QVariant.Double)])
         raw_pts_layer.updateFields()
-
-        gt0 = gt.__getitem__(0)
-        gt1 = gt.__getitem__(1)
-        gt2 = gt.__getitem__(2)
-        gt3 = gt.__getitem__(3)
-        gt4 = gt.__getitem__(4)
-        gt5 = gt.__getitem__(5)
 
         feats = list()
         for r, c in zip(rows, cols):
-            x = gt0 + (c + 0.5) * gt1 + (r + 0.5) * gt2
-            y = gt3 + (c + 0.5) * gt4 + (r + 0.5) * gt5
-            h_val = round(float(arr_clean.__getitem__((r, c))), 2)
+            x = gt[0] + (c + 0.5) * gt[1] + (r + 0.5) * gt[2]
+            y = gt[3] + (c + 0.5) * gt[4] + (r + 0.5) * gt[5]
+            h_val = round(float(arr_clean[r, c]), 2)
             feat = QgsFeature()
             feat.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(x, y)))
-            feat.setAttributes(list((h_val,)))
+            feat.setAttributes([h_val])
             feats.append(feat)
 
         prov.addFeatures(feats)
         raw_pts_layer.updateExtents()
 
-        # 3. Snap Distance anwenden (DBSCAN + Centroid)
+        # ---------------------------------------------------------------------
+        # 5.4 Doppelwipfel verschmelzen (DBSCAN Snap) & Voronoi-Kronenflächen berechnen
+        # ---------------------------------------------------------------------
         feedback.pushInfo(f'3. Verschmelze nahe Punkte innerhalb {snap_dist_m} m...')
-        clustered = processing.run(
-            'native:dbscanclustering',
-            {
-                'INPUT': raw_pts_layer,
-                'MIN_SIZE': 1,
-                'EPS': snap_dist_m,
-                'DBSCAN*': False,
-                'FIELD_NAME': 'CLUSTER_ID',
-                'SIZE_FIELD_NAME': 'CLUSTER_SIZE',
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
+        clustered = self.run_alg('native:dbscanclustering', {
+            'INPUT': raw_pts_layer,
+            'MIN_SIZE': 1,
+            'EPS': snap_dist_m,
+            'DBSCAN*': False,
+            'FIELD_NAME': 'CLUSTER_ID',
+            'SIZE_FIELD_NAME': 'CLUSTER_SIZE',
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
 
-        dissolved_pts = processing.run(
-            'native:dissolve',
-            {
-                'INPUT': clustered,
-                'FIELD': list(('CLUSTER_ID',)),
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
+        dissolved_pts = self.run_alg('native:dissolve', {
+            'INPUT': clustered,
+            'FIELD': ['CLUSTER_ID'],
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
 
-        snapped_pts = processing.run(
-            'native:centroids',
-            {
-                'INPUT': dissolved_pts,
-                'ALL_PARTS': False,
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
+        snapped_pts = self.run_alg('native:centroids', {
+            'INPUT': dissolved_pts,
+            'ALL_PARTS': False,
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
 
-        sampled_pts = processing.run(
-            'native:rastersampling',
-            {
-                'INPUT': snapped_pts,
-                'RASTERCOPY': ndom_clipped,
-                'COLUMN_PREFIX': 'ndom_',
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
+        sampled_pts = self.run_alg('native:rastersampling', {
+            'INPUT': snapped_pts,
+            'RASTERCOPY': ndom_clipped,
+            'COLUMN_PREFIX': 'ndom_',
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
 
-        tops_with_id = processing.run(
-            'native:fieldcalculator',
-            {
-                'INPUT': sampled_pts,
-                'FIELD_NAME': 'baum_id',
-                'FIELD_TYPE': 1,
-                'FIELD_LENGTH': 10,
-                'FORMULA': '$id',
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
+        tops_with_id = self.run_alg('native:fieldcalculator', {
+            'INPUT': sampled_pts,
+            'FIELD_NAME': 'baum_id',
+            'FIELD_TYPE': 1,
+            'FIELD_LENGTH': 10,
+            'FORMULA': '$id',
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
 
-        # Baumhoehe auf 0.5m Stufen runden
-        tops_clean = processing.run(
-            'native:fieldcalculator',
-            {
-                'INPUT': tops_with_id,
-                'FIELD_NAME': 'Baumhoehe',
-                'FIELD_TYPE': 0,
-                'FIELD_LENGTH': 8,
-                'FIELD_PRECISION': 1,
-                'FORMULA': 'round(coalesce("ndom_1", "hoehe_m") * 2.0, 0) / 2.0',
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
+        tops_clean = self.run_alg('native:fieldcalculator', {
+            'INPUT': tops_with_id,
+            'FIELD_NAME': 'Baumhoehe',
+            'FIELD_TYPE': 0,
+            'FIELD_LENGTH': 8,
+            'FIELD_PRECISION': 1,
+            'FORMULA': 'round(coalesce("ndom_1", "hoehe_m") * 2.0, 0) / 2.0',
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
+        self.add_spatial_index(tops_clean, context, feedback)
 
-        # BHD in cm ohne Kommastelle (Integer)
-        feedback.pushInfo('4. Berechne BHD (ganzzahlig) und VFM (2 Kommastellen)...')
-        tops_with_bhd = processing.run(
-            'native:fieldcalculator',
-            {
-                'INPUT': tops_clean,
-                'FIELD_NAME': 'BHD',
-                'FIELD_TYPE': 1,
-                'FIELD_LENGTH': 8,
-                'FORMULA': f'round({bhd_a} * ("Baumhoehe" ^ {bhd_b}), 0)',
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
+        feedback.pushInfo('4. Berechne Voronoi-Polygone für die Kronenabgrenzung...')
+        voronoi_raw = self.run_alg('native:voronoipolygons', {
+            'INPUT': tops_clean,
+            'BUFFER': 10.0,
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
+        self.add_spatial_index(voronoi_raw, context, feedback)
 
-        # Volumen in Vorratsfestmetern (VFM) auf 2 Kommastellen
-        vfm_formula = f'round((pi() / 4.0) * (("BHD" / 100.0) ^ 2) * "Baumhoehe" * {formzahl_f}, 2)'
-        tops_with_vfm = processing.run(
-            'native:fieldcalculator',
-            {
-                'INPUT': tops_with_bhd,
-                'FIELD_NAME': 'VFM',
-                'FIELD_TYPE': 0,
-                'FIELD_LENGTH': 10,
-                'FIELD_PRECISION': 2,
-                'FORMULA': vfm_formula,
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
+        max_crown_buf = self.run_alg('native:buffer', {
+            'INPUT': tops_clean,
+            'DISTANCE': max_radius,
+            'SEGMENTS': 8,
+            'END_CAP_STYLE': 0,
+            'JOIN_STYLE': 0,
+            'MITER_LIMIT': 2.0,
+            'DISSOLVE': False,
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
+        self.add_spatial_index(max_crown_buf, context, feedback)
 
-        tops_final_fields = processing.run(
-            'native:deletecolumn',
-            {
-                'INPUT': tops_with_vfm,
-                'COLUMN': list(('hoehe_m', 'CLUSTER_ID', 'CLUSTER_SIZE', 'ndom_1')),
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
+        voronoi_limited = self.run_alg('native:clip', {
+            'INPUT': voronoi_raw,
+            'OVERLAY': max_crown_buf,
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
+        self.add_spatial_index(voronoi_limited, context, feedback)
 
-        processing.run(
-            'native:clip',
-            {
-                'INPUT': tops_final_fields,
-                'OVERLAY': aoi_fixed,
-                'OUTPUT': treetops_path
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
+        voronoi_aoi = self.run_alg('native:clip', {
+            'INPUT': voronoi_limited,
+            'OVERLAY': aoi_fixed,
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
+
+        voronoi_with_area = self.run_alg('native:fieldcalculator', {
+            'INPUT': voronoi_aoi,
+            'FIELD_NAME': 'kronen_m2',
+            'FIELD_TYPE': 0,
+            'FIELD_LENGTH': 10,
+            'FIELD_PRECISION': 2,
+            'FORMULA': 'round(area($geometry), 2)',
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
+        self.add_spatial_index(voronoi_with_area, context, feedback)
+
+        # ---------------------------------------------------------------------
+        # 5.5 BHD (inkl. Kronenfläche), VFM (Pollanschütz) & EFM berechnen
+        # ---------------------------------------------------------------------
+        feedback.pushInfo(
+            f'5. Berechne BHD, VFM & EFM ({self.WALDTYP_LISTE[waldtyp_idx]}, '
+            f'{self.HOEHENSTUFE_LISTE[hoehenstufe_idx]}, {self.WUECHSIGKEIT_LISTE[wuechsigkeit_idx]})...'
+        )
+        bhd_expr, vfm_expr, efm_expr = self.build_bhd_vfm_formulas(
+            waldtyp_idx, hoehenstufe_idx, wuechsigkeit_idx, use_crown_bhd, ernteverlust_pct
         )
 
-        # 5. Voronoi-Polygone berechnen
-        feedback.pushInfo('5. Berechne Voronoi-Polygone für die Kronenabgrenzung...')
-        voronoi_raw = processing.run(
-            'native:voronoipolygons',
-            {
-                'INPUT': tops_final_fields,
-                'BUFFER': 10.0,
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
+        tops_with_crown = self.run_alg('native:joinattributestable', {
+            'INPUT': tops_clean,
+            'FIELD': 'baum_id',
+            'INPUT_2': voronoi_with_area,
+            'FIELD_2': 'baum_id',
+            'FIELDS_TO_COPY': ['kronen_m2'],
+            'METHOD': 1,
+            'DISCARD_NONMATCHING': False,
+            'PREFIX': '',
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
 
-        max_crown_buf = processing.run(
-            'native:buffer',
-            {
-                'INPUT': tops_final_fields,
-                'DISTANCE': max_radius,
-                'SEGMENTS': 8,
-                'END_CAP_STYLE': 0,
-                'JOIN_STYLE': 0,
-                'MITER_LIMIT': 2.0,
-                'DISSOLVE': False,
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
+        tops_with_bhd = self.run_alg('native:fieldcalculator', {
+            'INPUT': tops_with_crown,
+            'FIELD_NAME': 'BHD',
+            'FIELD_TYPE': 1,
+            'FIELD_LENGTH': 8,
+            'FORMULA': bhd_expr,
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
 
-        voronoi_limited = processing.run(
-            'native:clip',
-            {
-                'INPUT': voronoi_raw,
-                'OVERLAY': max_crown_buf,
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
+        tops_with_vfm = self.run_alg('native:fieldcalculator', {
+            'INPUT': tops_with_bhd,
+            'FIELD_NAME': 'VFM',
+            'FIELD_TYPE': 0,
+            'FIELD_LENGTH': 10,
+            'FIELD_PRECISION': 2,
+            'FORMULA': vfm_expr,
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
 
-        voronoi_aoi = processing.run(
-            'native:clip',
-            {
-                'INPUT': voronoi_limited,
-                'OVERLAY': aoi_fixed,
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
+        tops_with_efm = self.run_alg('native:fieldcalculator', {
+            'INPUT': tops_with_vfm,
+            'FIELD_NAME': 'EFM',
+            'FIELD_TYPE': 0,
+            'FIELD_LENGTH': 10,
+            'FIELD_PRECISION': 2,
+            'FORMULA': efm_expr,
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
 
-        processing.run(
-            'native:fieldcalculator',
-            {
-                'INPUT': voronoi_aoi,
-                'FIELD_NAME': 'kronen_m2',
-                'FIELD_TYPE': 0,
-                'FIELD_LENGTH': 10,
-                'FIELD_PRECISION': 2,
-                'FORMULA': 'round(area($geometry), 2)',
-                'OUTPUT': voronoi_path
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
+        tops_final_fields = self.run_alg('native:deletecolumn', {
+            'INPUT': tops_with_efm,
+            'COLUMN': ['hoehe_m', 'CLUSTER_ID', 'CLUSTER_SIZE', 'ndom_1'],
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
+        self.add_spatial_index(tops_final_fields, context, feedback)
+
+        tops_with_gst = self.run_alg('native:intersection', {
+            'INPUT': tops_final_fields,
+            'OVERLAY': aoi_with_gst,
+            'INPUT_FIELDS': ['baum_id', 'Baumhoehe', 'kronen_m2', 'BHD', 'VFM', 'EFM'],
+            'OVERLAY_FIELDS': ['GST'],
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
+
+        self.run_alg('native:retainfields', {
+            'INPUT': tops_with_gst,
+            'FIELDS': ['GST', 'baum_id', 'Baumhoehe', 'kronen_m2', 'BHD', 'VFM', 'EFM'],
+            'OUTPUT': treetops_path
+        }, context, feedback)
+
+        voronoi_enriched = self.run_alg('native:joinattributestable', {
+            'INPUT': voronoi_with_area,
+            'FIELD': 'baum_id',
+            'INPUT_2': tops_with_gst,
+            'FIELD_2': 'baum_id',
+            'FIELDS_TO_COPY': ['GST', 'BHD', 'VFM', 'EFM'],
+            'METHOD': 1,
+            'DISCARD_NONMATCHING': False,
+            'PREFIX': '',
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
+
+        self.run_alg('native:retainfields', {
+            'INPUT': voronoi_enriched,
+            'FIELDS': ['GST', 'baum_id', 'Baumhoehe', 'kronen_m2', 'BHD', 'VFM', 'EFM'],
+            'OUTPUT': voronoi_path
+        }, context, feedback)
+
+        # ---------------------------------------------------------------------
+        # 5.6 Bestandesklassen ableiten & mit Grundstücken verschneiden
+        # ---------------------------------------------------------------------
+        feedback.pushInfo('6. Leite 03_Bestandesklassen aus den Voronoi-Flächen ab...')
+        vor_klasse = self.run_alg('native:fieldcalculator', {
+            'INPUT': voronoi_aoi,
+            'FIELD_NAME': 'klasse',
+            'FIELD_TYPE': 1,
+            'FIELD_LENGTH': 5,
+            'FORMULA': (
+                'CASE '
+                'WHEN "Baumhoehe" <= 2.0 THEN 2 '
+                'WHEN "Baumhoehe" <= 10.0 THEN 3 '
+                'WHEN "Baumhoehe" <= 20.0 THEN 4 '
+                'WHEN "Baumhoehe" <= 30.0 THEN 5 '
+                'ELSE 6 '
+                'END'
+            ),
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
+
+        vor_base = self.run_alg('native:retainfields', {
+            'INPUT': vor_klasse,
+            'FIELDS': ['klasse'],
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
+        self.add_spatial_index(vor_base, context, feedback)
+
+        # Unbestockte Zwischenräume (Blößen) als Klasse 1 ergänzen
+        aoi_union = self.run_alg('native:dissolve', {
+            'INPUT': aoi_fixed,
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
+        self.add_spatial_index(aoi_union, context, feedback)
+
+        bloesse_diff = self.run_alg('native:difference', {
+            'INPUT': aoi_union,
+            'OVERLAY': vor_base,
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
+
+        bloesse_single = self.run_alg('native:multiparttosingleparts', {
+            'INPUT': bloesse_diff,
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
+
+        bloesse_cls = self.run_alg('native:fieldcalculator', {
+            'INPUT': bloesse_single,
+            'FIELD_NAME': 'klasse',
+            'FIELD_TYPE': 1,
+            'FIELD_LENGTH': 5,
+            'FORMULA': '1',
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
+
+        bloesse_base = self.run_alg('native:retainfields', {
+            'INPUT': bloesse_cls,
+            'FIELDS': ['klasse'],
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
+        self.add_spatial_index(bloesse_base, context, feedback)
+
+        mosaic_vec = self.run_alg('native:mergevectorlayers', {
+            'LAYERS': [vor_base, bloesse_base],
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
+
+        # Zusammenhängende Flächen gleicher Klasse bilden & eindeutige patch_id vergeben
+        diss_pre = self.run_alg('native:dissolve', {
+            'INPUT': mosaic_vec,
+            'FIELD': ['klasse'],
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
+
+        patches_single = self.run_alg('native:multiparttosingleparts', {
+            'INPUT': diss_pre,
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
+
+        patches_pre = self.run_alg('native:fieldcalculator', {
+            'INPUT': patches_single,
+            'FIELD_NAME': 'patch_id',
+            'FIELD_TYPE': 1,
+            'FIELD_LENGTH': 10,
+            'FORMULA': '$id',
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
+        self.add_spatial_index(patches_pre, context, feedback)
+
+        # Plenter-Prüfung: kleinflächige Patches (< min_bestand_m2) im Suchradius prüfen
+        feedback.pushInfo(
+            f'   -> Prüfe kleinräumige Durchmischung (< {min_bestand_m2} m² im Radius {plenter_radius} m) für Plenterwald...'
         )
+        small_tree_patches = self.run_alg('native:extractbyexpression', {
+            'INPUT': patches_pre,
+            'EXPRESSION': f'"klasse" >= 2 AND "klasse" <= 6 AND area($geometry) < {min_bestand_m2}',
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
+        self.add_spatial_index(small_tree_patches, context, feedback)
 
-        # 6. Bestandesklassen aus 02_Voronoi_Kronenflaechen durch Nachbarschaftsabgleich ableiten
-        feedback.pushInfo('6. Leite 03_Bestandesklassen durch Nachbarschaftsabgleich der Voronoi-Flächen ab...')
+        small_buf = self.run_alg('native:buffer', {
+            'INPUT': small_tree_patches,
+            'DISTANCE': plenter_radius,
+            'SEGMENTS': 5,
+            'END_CAP_STYLE': 0,
+            'JOIN_STYLE': 0,
+            'MITER_LIMIT': 2.0,
+            'DISSOLVE': False,
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
+        self.add_spatial_index(small_buf, context, feedback)
 
-        # 6.1 Voronoi-Kronenflächen in Wuchsklassen 2 bis 6 einteilen
-        vor_klasse = processing.run(
-            'native:fieldcalculator',
-            {
-                'INPUT': voronoi_aoi,
-                'FIELD_NAME': 'klasse',
-                'FIELD_TYPE': 1,
-                'FIELD_LENGTH': 5,
-                'FORMULA': (
-                    'CASE '
-                    'WHEN "Baumhoehe" <= 2.0 THEN 2 '
-                    'WHEN "Baumhoehe" <= 10.0 THEN 3 '
-                    'WHEN "Baumhoehe" <= 20.0 THEN 4 '
-                    'WHEN "Baumhoehe" <= 30.0 THEN 5 '
-                    'ELSE 6 '
-                    'END'
-                ),
+        plenter_summary = self.run_alg('native:joinbylocationsummary', {
+            'INPUT': small_buf,
+            'PREDICATE': list((0,)),
+            'JOIN': small_tree_patches,
+            'JOIN_FIELDS': ['klasse'],
+            'SUMMARIES': list((1,)),
+            'DISCARD_NONMATCHING': False,
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
+
+        patches_plenter_joined = self.run_alg('native:joinattributestable', {
+            'INPUT': patches_pre,
+            'FIELD': 'patch_id',
+            'INPUT_2': plenter_summary,
+            'FIELD_2': 'patch_id',
+            'FIELDS_TO_COPY': ['klasse_unique'],
+            'METHOD': 1,
+            'DISCARD_NONMATCHING': False,
+            'PREFIX': 'pl_',
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
+
+        patches_classified = self.run_alg('native:fieldcalculator', {
+            'INPUT': patches_plenter_joined,
+            'FIELD_NAME': 'klasse_final',
+            'FIELD_TYPE': 1,
+            'FIELD_LENGTH': 5,
+            'FORMULA': (
+                'CASE '
+                f'WHEN "klasse" >= 2 AND "klasse" <= 6 AND area($geometry) < {min_bestand_m2} '
+                f'AND coalesce("pl_klasse_unique", 0) >= {plenter_min_cls} THEN 7 '
+                'ELSE "klasse" '
+                'END'
+            ),
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
+
+        patches_clean = self.run_alg('native:renametablefield', {
+            'INPUT': self.run_alg('native:retainfields', {
+                'INPUT': patches_classified,
+                'FIELDS': ['klasse_final'],
                 'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
+            }, context, feedback),
+            'FIELD': 'klasse_final',
+            'NEW_NAME': 'klasse',
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
 
-        vor_base = processing.run(
-            'native:retainfields',
-            {
-                'INPUT': vor_klasse,
-                'FIELDS': list(('klasse',)),
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
+        diss_vec = self.run_alg('native:dissolve', {
+            'INPUT': patches_clean,
+            'FIELD': ['klasse'],
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
 
-        # 6.2 Unbestockte Zwischenräume (Blößen) als Klasse 1 ergänzen -> lückenloses Mosaik
-        aoi_union = processing.run(
-            'native:dissolve',
-            {
-                'INPUT': aoi_fixed,
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
+        current_vec = self.run_alg('native:multiparttosingleparts', {
+            'INPUT': diss_vec,
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
 
-        bloesse_diff = processing.run(
-            'native:difference',
-            {
-                'INPUT': aoi_union,
-                'OVERLAY': vor_base,
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
-
-        bloesse_single = processing.run(
-            'native:multiparttosingleparts',
-            {
-                'INPUT': bloesse_diff,
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
-
-        bloesse_cls = processing.run(
-            'native:fieldcalculator',
-            {
-                'INPUT': bloesse_single,
-                'FIELD_NAME': 'klasse',
-                'FIELD_TYPE': 1,
-                'FIELD_LENGTH': 5,
-                'FORMULA': '1',
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
-
-        bloesse_base = processing.run(
-            'native:retainfields',
-            {
-                'INPUT': bloesse_cls,
-                'FIELDS': list(('klasse',)),
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
-
-        mosaic_vec = processing.run(
-            'native:mergevectorlayers',
-            {
-                'LAYERS': list((vor_base, bloesse_base)),
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
-
-        # 6.3 Nachbarschaftsabgleich (2 Durchläufe Mehrheitsfilter + Plenter-Prüfung)
-        feedback.pushInfo('   -> Führe Nachbarschaftsabgleich (Mehrheitsfilter & Plenter-Check) durch...')
-        for pass_idx in range(2):
-            # Kleiner Puffer (0.2m) stellt sicher, dass alle angrenzenden Voronoi-Nachbarn erfasst werden
-            nbr_buf = processing.run(
-                'native:buffer',
-                {
-                    'INPUT': mosaic_vec,
-                    'DISTANCE': 0.2,
-                    'SEGMENTS': 2,
-                    'END_CAP_STYLE': 0,
-                    'JOIN_STYLE': 0,
-                    'MITER_LIMIT': 2.0,
-                    'DISSOLVE': False,
-                    'OUTPUT': 'TEMPORARY_OUTPUT'
-                },
-                context=context, feedback=feedback, is_child_algorithm=True
-            ).get('OUTPUT')
-
-            # SUMMARIES: 9 = majority (häufigste Nachbarklasse), 11 = count_distinct (Anzahl versch. Klassen)
-            nbr_summary = processing.run(
-                'native:joinbylocationsummary',
-                {
-                    'INPUT': nbr_buf,
-                    'PREDICATE': list((0,)),
-                    'JOIN': mosaic_vec,
-                    'JOIN_FIELDS': list(('klasse',)),
-                    'SUMMARIES': list((9, 11)),
-                    'DISCARD_NONMATCHING': False,
-                    'OUTPUT': 'TEMPORARY_OUTPUT'
-                },
-                context=context, feedback=feedback, is_child_algorithm=True
-            ).get('OUTPUT')
-
-            # Ergebnisse zurück auf das exakte Original-Polygon übertragen (Predikat 2 = equals)
-            mosaic_joined = processing.run(
-                'native:joinattributesbylocation',
-                {
-                    'INPUT': mosaic_vec,
-                    'PREDICATE': list((2,)),
-                    'JOIN': nbr_summary,
-                    'JOIN_FIELDS': list(('klasse_majority', 'klasse_count_distinct')),
-                    'METHOD': 1,
-                    'DISCARD_NONMATCHING': False,
-                    'PREFIX': 'nbr_',
-                    'OUTPUT': 'TEMPORARY_OUTPUT'
-                },
-                context=context, feedback=feedback, is_child_algorithm=True
-            ).get('OUTPUT')
-
-            # Regel: Größere Blößen (>= 150 m²) bleiben Blöße (1);
-            # im 2. Durchlauf wird bei starker Durchmischung Klasse 7 (Plenterartig) gesetzt;
-            # ansonsten wird die Mehrheitsklasse der Nachbarn übernommen!
-            if pass_idx == 1:
-                formula_str = (
-                    'CASE '
-                    'WHEN "klasse" = 1 AND area($geometry) >= 150.0 THEN 1 '
-                    f'WHEN coalesce("nbr_klasse_count_distinct", 0) >= {plenter_min_cls} THEN 7 '
-                    'ELSE coalesce("nbr_klasse_majority", "klasse") '
-                    'END'
-                )
-            else:
-                formula_str = (
-                    'CASE '
-                    'WHEN "klasse" = 1 AND area($geometry) >= 150.0 THEN 1 '
-                    'ELSE coalesce("nbr_klasse_majority", "klasse") '
-                    'END'
-                )
-
-            mosaic_updated = processing.run(
-                'native:fieldcalculator',
-                {
-                    'INPUT': mosaic_joined,
-                    'FIELD_NAME': 'klasse',
-                    'FIELD_TYPE': 1,
-                    'FIELD_LENGTH': 5,
-                    'FORMULA': formula_str,
-                    'OUTPUT': 'TEMPORARY_OUTPUT'
-                },
-                context=context, feedback=feedback, is_child_algorithm=True
-            ).get('OUTPUT')
-
-            mosaic_vec = processing.run(
-                'native:retainfields',
-                {
-                    'INPUT': mosaic_updated,
-                    'FIELDS': list(('klasse',)),
-                    'OUTPUT': 'TEMPORARY_OUTPUT'
-                },
-                context=context, feedback=feedback, is_child_algorithm=True
-            ).get('OUTPUT')
-
-        # 6.4 Benachbarte Waben gleicher Klasse zu zusammenhängenden Unterabteilungen vereinigen
-        diss_vec = processing.run(
-            'native:dissolve',
-            {
-                'INPUT': mosaic_vec,
-                'FIELD': list(('klasse',)),
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
-
-        current_vec = processing.run(
-            'native:multiparttosingleparts',
-            {
-                'INPUT': diss_vec,
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
-
-        # 6.5 Alle Splitter unterhalb min_bestand_m2 (außer echte Blößen) an Nachbar mit längster Grenze anschließen
+        # Alle Kleinstflächen und Blößen-Schnipsel unter min_bestand_m2 verschmelzen
         if min_bestand_m2 > 0:
-            feedback.pushInfo(f'   -> Verschmelze Restflächen unter {min_bestand_m2} m² (Blößen ausgenommen)...')
-            for _ in range(15):
+            feedback.pushInfo(f'   -> Verschmelze alle Kleinstflächen und Blößen-Schnipsel unter {min_bestand_m2} m²...')
+            for _ in range(25):
                 mem_lyr = QgsProcessingUtils.mapLayerFromString(current_vec, context)
                 if not mem_lyr or mem_lyr.featureCount() <= 1:
                     break
 
-                small_ids = list(
+                small_ids = [
                     f.id() for f in mem_lyr.getFeatures()
-                    if f.__getitem__('klasse') != 1 and f.geometry().area() < min_bestand_m2
-                )
+                    if f.geometry().area() < min_bestand_m2
+                ]
                 if not small_ids:
                     break
 
                 mem_lyr.selectByIds(small_ids)
+                elim = self.run_alg('qgis:eliminateselectedpolygons', {
+                    'INPUT': mem_lyr,
+                    'MODE': 2,
+                    'OUTPUT': 'TEMPORARY_OUTPUT'
+                }, context, feedback)
 
-                elim = processing.run(
-                    'qgis:eliminateselectedpolygons',
-                    {
-                        'INPUT': mem_lyr,
-                        'MODE': 2,
-                        'OUTPUT': 'TEMPORARY_OUTPUT'
-                    },
-                    context=context, feedback=feedback, is_child_algorithm=True
-                ).get('OUTPUT')
+                diss = self.run_alg('native:dissolve', {
+                    'INPUT': elim,
+                    'FIELD': ['klasse'],
+                    'OUTPUT': 'TEMPORARY_OUTPUT'
+                }, context, feedback)
 
-                diss = processing.run(
-                    'native:dissolve',
-                    {
-                        'INPUT': elim,
-                        'FIELD': list(('klasse',)),
-                        'OUTPUT': 'TEMPORARY_OUTPUT'
-                    },
-                    context=context, feedback=feedback, is_child_algorithm=True
-                ).get('OUTPUT')
+                current_vec = self.run_alg('native:multiparttosingleparts', {
+                    'INPUT': diss,
+                    'OUTPUT': 'TEMPORARY_OUTPUT'
+                }, context, feedback)
 
-                current_vec = processing.run(
-                    'native:multiparttosingleparts',
-                    {
-                        'INPUT': diss,
-                        'OUTPUT': 'TEMPORARY_OUTPUT'
-                    },
-                    context=context, feedback=feedback, is_child_algorithm=True
-                ).get('OUTPUT')
-
-        # 6.6 Außenkontur sanft glätten und mit einzelnen Grundstücken (GST) verschneiden
+        # Konturen glätten & mit Grundstücken (GST) verschneiden
         feedback.pushInfo('   -> Verschneide Bestandesklassen mit einzelnen Grundstücken (GST)...')
-        wuchs_smooth = processing.run(
-            'native:smoothgeometry',
-            {
-                'INPUT': current_vec,
-                'ITERATIONS': 1,
-                'OFFSET': 0.20,
-                'MAX_ANGLE': 180.0,
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
+        wuchs_smooth = self.run_alg('native:smoothgeometry', {
+            'INPUT': current_vec,
+            'ITERATIONS': 1,
+            'OFFSET': 0.20,
+            'MAX_ANGLE': 180.0,
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
 
-        wuchs_fixed = processing.run(
-            'native:fixgeometries',
-            {
-                'INPUT': wuchs_smooth,
-                'METHOD': 1,
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
+        wuchs_fixed = self.run_alg('native:fixgeometries', {
+            'INPUT': wuchs_smooth,
+            'METHOD': 1,
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
+        self.add_spatial_index(wuchs_fixed, context, feedback)
 
-        # Grundstücksnummer-Spalte direkt vom Eingangs-Source auslesen (100% zuverlässig)
-        aoi_source = self.parameterAsSource(parameters, self.INPUT_AOI, context)
-        avail_fields = list(f.name() for f in aoi_source.fields()) if aoi_source else list()
+        wuchs_intersect = self.run_alg('native:intersection', {
+            'INPUT': wuchs_fixed,
+            'OVERLAY': aoi_with_gst,
+            'INPUT_FIELDS': ['klasse'],
+            'OVERLAY_FIELDS': ['GST'],
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
 
-        chosen_col = ''
-        if gst_field and gst_field in avail_fields:
-            chosen_col = gst_field
-        elif 'GST' in avail_fields:
-            chosen_col = 'GST'
-        elif 'GNR' in avail_fields:
-            chosen_col = 'GNR'
-        elif 'GSTNR' in avail_fields:
-            chosen_col = 'GSTNR'
+        wuchs_grouped = self.run_alg('native:dissolve', {
+            'INPUT': wuchs_intersect,
+            'FIELD': ['GST', 'klasse'],
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
 
-        if chosen_col:
-            gst_expr = f'to_string("{chosen_col}")'
-        else:
-            gst_expr = 'to_string($id)'
+        wuchs_sorted = self.run_alg('native:orderbyexpression', {
+            'INPUT': wuchs_grouped,
+            'EXPRESSION': '"GST" || \'_\' || to_string("klasse")',
+            'ASCENDING': True,
+            'NULLS_FIRST': False,
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
+        self.add_spatial_index(wuchs_sorted, context, feedback)
 
-        aoi_with_gst = processing.run(
-            'native:fieldcalculator',
-            {
-                'INPUT': aoi_fixed,
-                'FIELD_NAME': 'GST_VAL',
-                'FIELD_TYPE': 2,
-                'FIELD_LENGTH': 50,
-                'FORMULA': gst_expr,
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
+        # ---------------------------------------------------------------------
+        # 5.7 Kennzahlen (Stammzahl, Mittelhöhe, VFM & EFM) berechnen & speichern
+        # ---------------------------------------------------------------------
+        feedback.pushInfo('   -> Berechne Stammzahl, mittlere Bestandeshöhe, VFM und EFM pro Grundstück & Klasse...')
+        wuchs_stats = self.run_alg('native:joinbylocationsummary', {
+            'INPUT': wuchs_sorted,
+            'PREDICATE': list((0,)),
+            'JOIN': tops_final_fields,
+            'JOIN_FIELDS': ['VFM', 'EFM', 'Baumhoehe'],
+            'SUMMARIES': list((0, 5, 6)),  # 0=count, 5=sum, 6=mean
+            'DISCARD_NONMATCHING': False,
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
 
-        # Bestandesklassen mit den einzelnen Grundstücken verschneiden (nimmt GST_VAL mit!)
-        wuchs_intersect = processing.run(
-            'native:intersection',
-            {
-                'INPUT': wuchs_fixed,
-                'OVERLAY': aoi_with_gst,
-                'INPUT_FIELDS': list(('klasse',)),
-                'OVERLAY_FIELDS': list(('GST_VAL',)),
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
+        step1 = self.run_alg('native:fieldcalculator', {
+            'INPUT': wuchs_stats,
+            'FIELD_NAME': 'Bestandesklasse',
+            'FIELD_TYPE': 2,
+            'FIELD_LENGTH': 60,
+            'FORMULA': (
+                "CASE "
+                "WHEN \"klasse\" = 1 THEN '1: Blöße / Kahlfläche (unbestockt)' "
+                "WHEN \"klasse\" = 2 THEN '2: Jungwuchs / Kultur (bis 2 m)' "
+                "WHEN \"klasse\" = 3 THEN '3: Dickung (2 - 10 m)' "
+                "WHEN \"klasse\" = 4 THEN '4: Stangenholz (10 - 20 m)' "
+                "WHEN \"klasse\" = 5 THEN '5: Baumholz (20 - 30 m)' "
+                "WHEN \"klasse\" = 6 THEN '6: Starkes Baumholz / Altholz (> 30 m)' "
+                "ELSE '7: Plenterartig / Ungleichaltrig' "
+                "END"
+            ),
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
 
-        # Pro Grundstück (GST_VAL) und Bestandesklasse (klasse) zusammenführen!
-        wuchs_grouped = processing.run(
-            'native:dissolve',
-            {
-                'INPUT': wuchs_intersect,
-                'FIELD': list(('GST_VAL', 'klasse')),
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
+        step2 = self.run_alg('native:fieldcalculator', {
+            'INPUT': step1,
+            'FIELD_NAME': 'Flaeche_ha',
+            'FIELD_TYPE': 0,
+            'FIELD_LENGTH': 12,
+            'FIELD_PRECISION': 4,
+            'FORMULA': 'round(area($geometry) / 10000.0, 4)',
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
 
-        # GST_VAL sauber in GST umbenennen
-        wuchs_renamed = processing.run(
-            'native:renametablefield',
-            {
-                'INPUT': wuchs_grouped,
-                'FIELD': 'GST_VAL',
-                'NEW_NAME': 'GST',
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
+        step3 = self.run_alg('native:fieldcalculator', {
+            'INPUT': step2,
+            'FIELD_NAME': 'Stammzahl',
+            'FIELD_TYPE': 1,
+            'FIELD_LENGTH': 10,
+            'FORMULA': 'coalesce("VFM_count", 0)',
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
 
-        # Nach Grundstück und Klasse sortieren
-        wuchs_sorted = processing.run(
-            'native:orderbyexpression',
-            {
-                'INPUT': wuchs_renamed,
-                'EXPRESSION': '"GST" || \'_\' || to_string("klasse")',
-                'ASCENDING': True,
-                'NULLS_FIRST': False,
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
+        step4 = self.run_alg('native:fieldcalculator', {
+            'INPUT': step3,
+            'FIELD_NAME': 'mittlere_Bestandeshoehe',
+            'FIELD_TYPE': 0,
+            'FIELD_LENGTH': 8,
+            'FIELD_PRECISION': 1,
+            'FORMULA': 'round(coalesce("Baumhoehe_mean", 0) * 2.0, 0) / 2.0',
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
 
-        # 6.7 VFM & Bestandeshöhe aus Tree Tops pro (GST + Bestandesklasse) auswerten
-        feedback.pushInfo('   -> Berechne Stammzahl, mittlere Bestandeshöhe und VFM pro Grundstück & Klasse...')
-        wuchs_stats = processing.run(
-            'native:joinbylocationsummary',
-            {
-                'INPUT': wuchs_sorted,
-                'PREDICATE': list((0,)),
-                'JOIN': tops_final_fields,
-                'JOIN_FIELDS': list(('VFM', 'Baumhoehe')),
-                'SUMMARIES': list((0, 5, 6)), # 0=count, 5=sum, 6=mean
-                'DISCARD_NONMATCHING': False,
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
+        step5 = self.run_alg('native:fieldcalculator', {
+            'INPUT': step4,
+            'FIELD_NAME': 'VFM_gesamt',
+            'FIELD_TYPE': 0,
+            'FIELD_LENGTH': 12,
+            'FIELD_PRECISION': 2,
+            'FORMULA': 'round(coalesce("VFM_sum", 0), 2)',
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
 
-        step1 = processing.run(
-            'native:fieldcalculator',
-            {
-                'INPUT': wuchs_stats,
-                'FIELD_NAME': 'Bestandesklasse',
-                'FIELD_TYPE': 2,
-                'FIELD_LENGTH': 60,
-                'FORMULA': (
-                    "CASE "
-                    "WHEN \"klasse\" = 1 THEN '1: Blöße / Kahlfläche (unbestockt)' "
-                    "WHEN \"klasse\" = 2 THEN '2: Jungwuchs / Kultur (bis 2 m)' "
-                    "WHEN \"klasse\" = 3 THEN '3: Dickung (2 - 10 m)' "
-                    "WHEN \"klasse\" = 4 THEN '4: Stangenholz (10 - 20 m)' "
-                    "WHEN \"klasse\" = 5 THEN '5: Baumholz (20 - 30 m)' "
-                    "WHEN \"klasse\" = 6 THEN '6: Starkes Baumholz / Altholz (> 30 m)' "
-                    "ELSE '7: Plenterartig / Ungleichaltrig' "
-                    "END"
-                ),
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
+        step6 = self.run_alg('native:fieldcalculator', {
+            'INPUT': step5,
+            'FIELD_NAME': 'VFM_pro_ha',
+            'FIELD_TYPE': 0,
+            'FIELD_LENGTH': 12,
+            'FIELD_PRECISION': 1,
+            'FORMULA': 'CASE WHEN area($geometry) > 0 THEN round(coalesce("VFM_sum", 0) / (area($geometry) / 10000.0), 1) ELSE 0 END',
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
 
-        step2 = processing.run(
-            'native:fieldcalculator',
-            {
-                'INPUT': step1,
-                'FIELD_NAME': 'Flaeche_ha',
-                'FIELD_TYPE': 0,
-                'FIELD_LENGTH': 12,
-                'FIELD_PRECISION': 4,
-                'FORMULA': 'round(area($geometry) / 10000.0, 4)',
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
+        step7 = self.run_alg('native:fieldcalculator', {
+            'INPUT': step6,
+            'FIELD_NAME': 'EFM_gesamt',
+            'FIELD_TYPE': 0,
+            'FIELD_LENGTH': 12,
+            'FIELD_PRECISION': 2,
+            'FORMULA': 'round(coalesce("EFM_sum", 0), 2)',
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
 
-        step3 = processing.run(
-            'native:fieldcalculator',
-            {
-                'INPUT': step2,
-                'FIELD_NAME': 'Stammzahl',
-                'FIELD_TYPE': 1,
-                'FIELD_LENGTH': 10,
-                'FORMULA': 'coalesce("VFM_count", 0)',
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
+        step8 = self.run_alg('native:fieldcalculator', {
+            'INPUT': step7,
+            'FIELD_NAME': 'EFM_pro_ha',
+            'FIELD_TYPE': 0,
+            'FIELD_LENGTH': 12,
+            'FIELD_PRECISION': 1,
+            'FORMULA': 'CASE WHEN area($geometry) > 0 THEN round(coalesce("EFM_sum", 0) / (area($geometry) / 10000.0), 1) ELSE 0 END',
+            'OUTPUT': 'TEMPORARY_OUTPUT'
+        }, context, feedback)
 
-        step4 = processing.run(
-            'native:fieldcalculator',
-            {
-                'INPUT': step3,
-                'FIELD_NAME': 'mittlere_Bestandeshoehe',
-                'FIELD_TYPE': 0,
-                'FIELD_LENGTH': 8,
-                'FIELD_PRECISION': 1,
-                'FORMULA': 'round(coalesce("Baumhoehe_mean", 0) * 2.0, 0) / 2.0',
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
+        self.run_alg('native:retainfields', {
+            'INPUT': step8,
+            'FIELDS': [
+                'GST',
+                'Bestandesklasse',
+                'Flaeche_ha',
+                'Stammzahl',
+                'mittlere_Bestandeshoehe',
+                'VFM_gesamt',
+                'VFM_pro_ha',
+                'EFM_gesamt',
+                'EFM_pro_ha'
+            ],
+            'OUTPUT': bestandes_path
+        }, context, feedback)
 
-        step5 = processing.run(
-            'native:fieldcalculator',
-            {
-                'INPUT': step4,
-                'FIELD_NAME': 'VFM_gesamt',
-                'FIELD_TYPE': 0,
-                'FIELD_LENGTH': 12,
-                'FIELD_PRECISION': 2,
-                'FORMULA': 'round(coalesce("VFM_sum", 0), 2)',
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
-
-        step6 = processing.run(
-            'native:fieldcalculator',
-            {
-                'INPUT': step5,
-                'FIELD_NAME': 'VFM_pro_ha',
-                'FIELD_TYPE': 0,
-                'FIELD_LENGTH': 12,
-                'FIELD_PRECISION': 1,
-                'FORMULA': 'CASE WHEN area($geometry) > 0 THEN round(coalesce("VFM_sum", 0) / (area($geometry) / 10000.0), 1) ELSE 0 END',
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        ).get('OUTPUT')
-
-        # Exakt gewünschte Spaltenreihenfolge speichern (fid wird vom GeoPackage automatisch an Position 1 erzeugt)
-        processing.run(
-            'native:retainfields',
-            {
-                'INPUT': step6,
-                'FIELDS': list((
-                    'GST',
-                    'Bestandesklasse',
-                    'Flaeche_ha',
-                    'Stammzahl',
-                    'mittlere_Bestandeshoehe',
-                    'VFM_gesamt',
-                    'VFM_pro_ha'
-                )),
-                'OUTPUT': bestandes_path
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        )
-
-        # Alle drei Ergebnis-Layer ins Projekt laden und einfärben
+        # ---------------------------------------------------------------------
+        # 5.8 Ergebnis-Layer ins QGIS-Projekt laden & einfärben
+        # ---------------------------------------------------------------------
         bestandes_layer = QgsVectorLayer(bestandes_path, '03_Bestandesklassen', 'ogr')
         self.apply_wuchsklassen_style(bestandes_layer)
 
@@ -1067,6 +1022,13 @@ class ForstTreeTopsVoronoi(QgsProcessingAlgorithm):
         self.apply_height_style(voronoi_layer, is_point=False)
 
         tops_layer = QgsVectorLayer(treetops_path, '01_Tree_Tops_Punkte', 'ogr')
+        tops_layer.setDisplayExpression(
+            "'H:' || COALESCE(\"Baumhoehe\", '<NULL>') || 'm; Krone:' || "
+            "COALESCE(\"kronen_m2\", '<NULL>') || 'm²; BHD:' || "
+            "COALESCE(\"BHD\", '<NULL>') || 'cm; VFM:' || "
+            "COALESCE(\"VFM\", '<NULL>') || 'm³; EFM:' || "
+            "COALESCE(\"EFM\", '<NULL>') || 'm³'"
+        )
         self.apply_height_style(tops_layer, is_point=True)
 
         QgsProject.instance().addMapLayer(bestandes_layer)
@@ -1075,8 +1037,11 @@ class ForstTreeTopsVoronoi(QgsProcessingAlgorithm):
 
         return {self.OUTPUT_FOLDER: out_folder}
 
+    # =========================================================================
+    # 6. KARTENDARSTELLUNG / STYLING
+    # =========================================================================
     def apply_wuchsklassen_style(self, layer):
-        stufen = (
+        stufen = [
             ('1: Blöße / Kahlfläche (unbestockt)', '#ffffff'),
             ('2: Jungwuchs / Kultur (bis 2 m)', '#ffe600'),
             ('3: Dickung (2 - 10 m)', '#e31a1c'),
@@ -1084,7 +1049,7 @@ class ForstTreeTopsVoronoi(QgsProcessingAlgorithm):
             ('5: Baumholz (20 - 30 m)', '#1f78b4'),
             ('6: Starkes Baumholz / Altholz (> 30 m)', '#8c510a'),
             ('7: Plenterartig / Ungleichaltrig', '#756bb1')
-        )
+        ]
         categories = list()
         for label, color_hex in stufen:
             symbol = QgsSymbol.defaultSymbol(QgsWkbTypes.PolygonGeometry)
@@ -1095,9 +1060,8 @@ class ForstTreeTopsVoronoi(QgsProcessingAlgorithm):
         renderer = QgsCategorizedSymbolRenderer('Bestandesklasse', categories)
         layer.setRenderer(renderer)
 
-
     def apply_height_style(self, layer, is_point):
-        classes = (
+        classes = [
             (0.0, 2.0, '0.0 - 2.0 m', '#ffffff'),
             (2.0, 5.0, '2 - 5 m', '#e5f5e0'),
             (5.0, 10.0, '5 - 10 m', '#c7e9c0'),
@@ -1110,10 +1074,16 @@ class ForstTreeTopsVoronoi(QgsProcessingAlgorithm):
             (40.0, 50.0, '40 - 50 m', '#08306b'),
             (50.0, 60.0, '50 - 60 m', '#54278f'),
             (60.0, 9999.0, '> 60 m', '#e31a1c')
-        )
+        ]
 
-        # BHD-Skalierung: Punktgröße von 0.4 bis 4.0 je nach BHD (z. B. 5 cm -> 0.4 mm, >= 80 cm -> 4.0 mm)
-        bhd_size_expr = 'scale_linear(clamp(5, "BHD", 80), 5, 80, 0.4, 4.0)'
+        max_bhd = 80.0
+        bhd_idx = layer.fields().indexOf('BHD')
+        if is_point and bhd_idx != -1:
+            val = layer.maximumValue(bhd_idx)
+            if val is not None and float(val) > 1.0:
+                max_bhd = float(val)
+
+        bhd_size_expr = f'scale_linear(clamp(1, "BHD", {max_bhd}), 1, {max_bhd}, 0.1, 2.0)'
 
         ranges = list()
         geom_type = QgsWkbTypes.PointGeometry if is_point else QgsWkbTypes.PolygonGeometry
@@ -1121,11 +1091,31 @@ class ForstTreeTopsVoronoi(QgsProcessingAlgorithm):
         for low, high, label, color_hex in classes:
             symbol = QgsSymbol.defaultSymbol(geom_type)
             symbol.setColor(QColor(color_hex))
+
             if is_point:
+                sym_layer = symbol.symbolLayer(0)
+                if sym_layer:
+                    sym_layer.setStrokeWidth(0.1)
                 symbol.setDataDefinedSize(QgsProperty.fromExpression(bhd_size_expr))
             else:
                 symbol.setOpacity(0.50)
+
             ranges.append(QgsRendererRange(low, high, symbol, label))
 
         renderer = QgsGraduatedSymbolRenderer('Baumhoehe', ranges)
+
+        if is_point:
+            effect_stack = QgsEffectStack()
+
+            drop_shadow = QgsDropShadowEffect()
+            drop_shadow.setEnabled(True)
+            effect_stack.appendEffect(drop_shadow)
+
+            source_effect = QgsDrawSourceEffect()
+            source_effect.setEnabled(True)
+            effect_stack.appendEffect(source_effect)
+
+            effect_stack.setEnabled(True)
+            renderer.setPaintEffect(effect_stack)
+
         layer.setRenderer(renderer)

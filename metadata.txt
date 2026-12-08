@@ -1,17 +1,23 @@
 [general]
 name=Waldschätzung (Bestand, Bringung & Unterabteilung)
 qgisMinimumVersion=3.22
-description=Forestry estimation from LiDAR data (nDOM & DTM): single tree detection, crown delineation, stand classes, harvesting classes by watershed, and forest subcompartments. / Forstliche Waldschätzung: Einzelbaumerkennung, Kronenabgrenzung, Bestandesklassen, Bringungsklassen nach Einzugsgebieten sowie forstliche Unterabteilungen.
-version=1.1.0
+qgisMaximumVersion=3.99
+description=Forestry estimation from LiDAR data (nDOM & DTM): single tree detection, crown delineation, DBH/VFM/EFM, stand classes, road-based watersheds & slope operating classes, and forest subcompartments. / Forstliche Waldschätzung: Einzelbaumerkennung, Kronenabgrenzung, BHD/VFM/EFM, Bestandesklassen, Wegenetz-Einzugsgebiete & Hangneigungs-Betriebsklassen sowie forstliche Unterabteilungen.
+version=2.0.0
 author=Thomas Walter
 email=thomas.walter@vorarlberg.at
-about=Comprehensive QGIS processing plugin for digital forest management: (1) Stand: Stem count, DBH, timber volume (VFM) & stand classes per parcel; (2) Harvesting: Slope-based operational classes and watersheds; (3) Subcompartments: Forest stand & harvesting unit delineation. / Umfassende Werkzeugsammlung für die digitale Forsteinrichtung: (1) Bestand: Stammzahl, BHD, VFM & Bestandesklassen pro Grundstück; (2) Bringung: Hangneigungs-Betriebsklassen und Einzugsgebiete; (3) Unterabteilung: Forstliche Bestandes- & Bringungsgliederung.
+about=Comprehensive QGIS processing plugin for digital forest management: (1) Stand: Stem count, DBH, standing & harvestable timber volume (VFM/EFM) and stand classes per parcel; (2) Harvesting: Road network catchment areas (100 m buffer), slope-based operational classes and combined harvesting units; (3) Subcompartments: Preserves stand boundaries (1, 2, 3...) and subdivides by harvesting units (1a, 1b, 1c...) including CSV forest inventory export. / Umfassende Werkzeugsammlung für die digitale Forsteinrichtung: (1) Bestand: Stammzahl, BHD, VFM/EFM & Bestandesklassen pro Grundstück; (2) Bringung: Wegenetz-Einzugsgebiete (inkl. 100 m Umfeld), Hangneigungs-Betriebsklassen und kombinierte Bringungseinheiten; (3) Unterabteilung: Erhält Bestandesklassen als Hauptabteilungen (1, 2, 3...) und unterteilt nach Bringung (1a, 1b, 1c...) inkl. CSV-Forstoperat.
+changelog=2.0.0
+  - Bestand: EFM-Berechnung (Erntefestmeter), österreichische Pollanschütz-Formzahl und anpassbare Standort-/Baumartparameter ergänzt
+  - Bringung: D8-Einzugsgebiete ohne GRASS/SAGA-Abhängigkeit, 100 m Umfeld-Puffer, Wegenetz-Einzugsgebiete (03_EZG_Wegenetz) inkl. Wegename/Kategorie sowie kombinierter Layer (05_EZG_Betriebsklassen)
+  - Unterabteilung: Unveränderte Bestandesklassen als Hauptabteilungen (1, 2, 3...) mit Unterteilung nach Bringung (1a, 1b, 1c...), topologischer Grenz-Vereinfachung und lückenloser Mindestflächen-Bereinigung
+  - Volle Kompatibilität mit QGIS 3.44+
 category=Analysis
 icon=icon.png
 experimental=False
 deprecated=False
 hasProcessingProvider=yes
-homepage=https://github.com
-repository=https://github.com
-tracker=https://github.com/issues
+homepage=https://github.com/foersterthomaswalter/waldschaetzung
+repository=https://github.com/foersterthomaswalter/waldschaetzung
+tracker=https://github.com
 tags=forestry,lidar,ndom,dgm,watershed,forstwirtschaft,waldschaetzung

@@ -86,8 +86,8 @@ class ForstHangneigungAnalyse(QgsProcessingAlgorithm):
     # =========================================================================
     def add_advanced_param(self, param, decimals=2):
         """Markiert einen Parameter als erweiterte Einstellung und setzt die Nachkommastellen."""
-        param.setFlags(param.flags() | QgsProcessingParameterDefinition.FlagAdvanced)
-        if isinstance(param, QgsProcessingParameterNumber) and param.dataType() == QgsProcessingParameterNumber.Double:
+        param.setFlags(param.flags() | QgsProcessingParameterDefinition.Flag.FlagAdvanced)
+        if isinstance(param, QgsProcessingParameterNumber) and param.dataType() == QgsProcessingParameterNumber.Type.Double:
             param.setMetadata({'widget_wrapper': {'decimals': decimals}})
         self.addParameter(param)
 
@@ -96,14 +96,14 @@ class ForstHangneigungAnalyse(QgsProcessingAlgorithm):
         self.addParameter(QgsProcessingParameterFeatureSource(
             self.INPUT_AOI,
             self.tr('1. AOI / Grundstücke Layer'),
-            [QgsProcessing.TypeVectorPolygon]
+            [QgsProcessing.SourceType.TypeVectorPolygon]
         ))
 
         self.addParameter(QgsProcessingParameterField(
             self.GST_FIELD,
             self.tr('2. Feld für Grundstücksnummer/Bezeichnung'),
             parentLayerParameterName=self.INPUT_AOI,
-            type=QgsProcessingParameterField.Any,
+            type=QgsProcessingParameterField.DataType.Any,
             optional=True
         ))
 
@@ -115,7 +115,7 @@ class ForstHangneigungAnalyse(QgsProcessingAlgorithm):
         self.addParameter(QgsProcessingParameterMultipleLayers(
             self.INPUT_ROADS,
             self.tr('4. Bestehendes Wegenetz (Forstwege, Güterwege, Straßen – mehrfach wählbar)'),
-            layerType=QgsProcessing.TypeVectorLine,
+            layerType=QgsProcessing.SourceType.TypeVectorLine,
             optional=True
         ))
 
@@ -128,7 +128,7 @@ class ForstHangneigungAnalyse(QgsProcessingAlgorithm):
         self.add_advanced_param(QgsProcessingParameterNumber(
             self.AOI_BUFFER_M,
             self.tr('── [Gelände & EZG] Umfeld-Betrachtung über AOI hinaus in Metern (Standard: 100 m)'),
-            type=QgsProcessingParameterNumber.Double,
+            type=QgsProcessingParameterNumber.Type.Double,
             defaultValue=100.0,
             minValue=10.0
         ), decimals=0)
@@ -136,7 +136,7 @@ class ForstHangneigungAnalyse(QgsProcessingAlgorithm):
         self.add_advanced_param(QgsProcessingParameterNumber(
             self.PIXEL_SIZE,
             self.tr('── [Gelände & EZG] Ziel-Auflösung / Glättung des DGM (m)'),
-            type=QgsProcessingParameterNumber.Double,
+            type=QgsProcessingParameterNumber.Type.Double,
             defaultValue=2.5,
             minValue=0.5
         ))
@@ -144,7 +144,7 @@ class ForstHangneigungAnalyse(QgsProcessingAlgorithm):
         self.add_advanced_param(QgsProcessingParameterNumber(
             self.MIN_PIXELS,
             self.tr('── [Gelände & EZG] Mindestgröße für Hangneigungs-Inseln (Pixel)'),
-            type=QgsProcessingParameterNumber.Integer,
+            type=QgsProcessingParameterNumber.Type.Integer,
             defaultValue=25,
             minValue=1
         ))
@@ -152,7 +152,7 @@ class ForstHangneigungAnalyse(QgsProcessingAlgorithm):
         self.add_advanced_param(QgsProcessingParameterNumber(
             self.WATERSHED_THRESHOLD,
             self.tr('── [Gelände & EZG] Fallback-Einzugsgebiet (ohne Wegenetz): Mindestgröße (Pixel)'),
-            type=QgsProcessingParameterNumber.Integer,
+            type=QgsProcessingParameterNumber.Type.Integer,
             defaultValue=500,
             minValue=20
         ))
@@ -161,7 +161,7 @@ class ForstHangneigungAnalyse(QgsProcessingAlgorithm):
         self.add_advanced_param(QgsProcessingParameterNumber(
             self.GRENZE_1,
             self.tr('── [Betriebsklassen] Obergrenze Klasse 1: Schleppergelände (%)'),
-            type=QgsProcessingParameterNumber.Double,
+            type=QgsProcessingParameterNumber.Type.Double,
             defaultValue=30.0,
             minValue=1.0
         ), decimals=1)
@@ -169,7 +169,7 @@ class ForstHangneigungAnalyse(QgsProcessingAlgorithm):
         self.add_advanced_param(QgsProcessingParameterNumber(
             self.GRENZE_2,
             self.tr('── [Betriebsklassen] Obergrenze Klasse 2: Übergangsgelände (%)'),
-            type=QgsProcessingParameterNumber.Double,
+            type=QgsProcessingParameterNumber.Type.Double,
             defaultValue=50.0,
             minValue=1.0
         ), decimals=1)
@@ -177,7 +177,7 @@ class ForstHangneigungAnalyse(QgsProcessingAlgorithm):
         self.add_advanced_param(QgsProcessingParameterNumber(
             self.GRENZE_3,
             self.tr('── [Betriebsklassen] Obergrenze Klasse 3: Seilgelände (%)'),
-            type=QgsProcessingParameterNumber.Double,
+            type=QgsProcessingParameterNumber.Type.Double,
             defaultValue=100.0,
             minValue=1.0
         ), decimals=1)
@@ -185,7 +185,7 @@ class ForstHangneigungAnalyse(QgsProcessingAlgorithm):
         self.add_advanced_param(QgsProcessingParameterNumber(
             self.GRENZE_4,
             self.tr('── [Betriebsklassen] Obergrenze Klasse 4: Extremes Gelände (%)'),
-            type=QgsProcessingParameterNumber.Double,
+            type=QgsProcessingParameterNumber.Type.Double,
             defaultValue=150.0,
             minValue=1.0
         ), decimals=1)
@@ -1066,7 +1066,7 @@ class ForstHangneigungAnalyse(QgsProcessingAlgorithm):
     # 6. KARTENDARSTELLUNG / STYLING
     # =========================================================================
     def create_category(self, val, label, color_hex):
-        symbol = QgsSymbol.defaultSymbol(QgsWkbTypes.PolygonGeometry)
+        symbol = QgsSymbol.defaultSymbol(QgsWkbTypes.GeometryType.PolygonGeometry)
         symbol.setColor(QColor(color_hex))
         symbol.setOpacity(0.65)
         return QgsRendererCategory(val, symbol, label)
@@ -1082,7 +1082,7 @@ class ForstHangneigungAnalyse(QgsProcessingAlgorithm):
         if idx != -1:
             unique_vals = sorted(list(layer.uniqueValues(idx)))
             for i, val in enumerate(unique_vals):
-                symbol = QgsSymbol.defaultSymbol(QgsWkbTypes.PolygonGeometry)
+                symbol = QgsSymbol.defaultSymbol(QgsWkbTypes.GeometryType.PolygonGeometry)
                 symbol.setColor(QColor(palette[i % len(palette)]))
                 symbol.setOpacity(0.35)
                 sym_lyr = symbol.symbolLayer(0)

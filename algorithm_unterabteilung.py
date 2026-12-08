@@ -76,8 +76,8 @@ class ForstUnterabteilungAnalyse(QgsProcessingAlgorithm):
     # =========================================================================
     def add_advanced_param(self, param, decimals=2):
         """Markiert einen Parameter als erweiterte Einstellung und setzt die Nachkommastellen."""
-        param.setFlags(param.flags() | QgsProcessingParameterDefinition.FlagAdvanced)
-        if isinstance(param, QgsProcessingParameterNumber) and param.dataType() == QgsProcessingParameterNumber.Double:
+        param.setFlags(param.flags() | QgsProcessingParameterDefinition.Flag.FlagAdvanced)
+        if isinstance(param, QgsProcessingParameterNumber) and param.dataType() == QgsProcessingParameterNumber.Type.Double:
             param.setMetadata({'widget_wrapper': {'decimals': decimals}})
         self.addParameter(param)
 
@@ -86,33 +86,33 @@ class ForstUnterabteilungAnalyse(QgsProcessingAlgorithm):
         self.addParameter(QgsProcessingParameterFeatureSource(
             self.INPUT_GST,
             self.tr('1. Grundstücks- / Eigentümer-Layer (AOI)'),
-            [QgsProcessing.TypeVectorPolygon]
+            [QgsProcessing.SourceType.TypeVectorPolygon]
         ))
 
         self.addParameter(QgsProcessingParameterField(
             self.GST_FIELD,
             self.tr('2. Feld für Grundstücksnummer/Bezeichnung'),
             parentLayerParameterName=self.INPUT_GST,
-            type=QgsProcessingParameterField.Any,
+            type=QgsProcessingParameterField.DataType.Any,
             optional=True
         ))
 
         self.addParameter(QgsProcessingParameterFeatureSource(
             self.INPUT_BESTAND,
             self.tr('3. Bestandesklassen-Layer (03_Bestandesklassen)'),
-            [QgsProcessing.TypeVectorPolygon]
+            [QgsProcessing.SourceType.TypeVectorPolygon]
         ))
 
         self.addParameter(QgsProcessingParameterFeatureSource(
             self.INPUT_BRINGUNG,
             self.tr('4. Bringungs-Layer (05_EZG_Betriebsklassen oder 04_EZG_Hangneigung)'),
-            [QgsProcessing.TypeVectorPolygon]
+            [QgsProcessing.SourceType.TypeVectorPolygon]
         ))
 
         self.addParameter(QgsProcessingParameterFeatureSource(
             self.INPUT_TREETOPS,
             self.tr('5. Einzelbaum-Layer (01_Tree_Tops_Punkte)'),
-            [QgsProcessing.TypeVectorPoint]
+            [QgsProcessing.SourceType.TypeVectorPoint]
         ))
 
         self.addParameter(QgsProcessingParameterFolderDestination(
@@ -124,7 +124,7 @@ class ForstUnterabteilungAnalyse(QgsProcessingAlgorithm):
         self.add_advanced_param(QgsProcessingParameterNumber(
             self.MIN_UA_M2,
             self.tr('── [Unterabteilung] Mindestfläche je Teilfläche (1a, 1b...) in m²'),
-            type=QgsProcessingParameterNumber.Double,
+            type=QgsProcessingParameterNumber.Type.Double,
             defaultValue=1500.0,
             minValue=0.0
         ), decimals=0)
@@ -132,7 +132,7 @@ class ForstUnterabteilungAnalyse(QgsProcessingAlgorithm):
         self.add_advanced_param(QgsProcessingParameterNumber(
             self.SIMPLIFY_TOLERANCE,
             self.tr('── [Unterabteilung] Grenz-Vereinfachung / Glättungsfaktor in Metern (0 = aus)'),
-            type=QgsProcessingParameterNumber.Double,
+            type=QgsProcessingParameterNumber.Type.Double,
             defaultValue=1.5,
             minValue=0.0,
             maxValue=25.0
@@ -828,7 +828,7 @@ class ForstUnterabteilungAnalyse(QgsProcessingAlgorithm):
         ]
         categories = list()
         for label, color_hex in stufen:
-            symbol = QgsSymbol.defaultSymbol(QgsWkbTypes.PolygonGeometry)
+            symbol = QgsSymbol.defaultSymbol(QgsWkbTypes.GeometryType.PolygonGeometry)
             symbol.setColor(QColor(color_hex))
             symbol.setOpacity(0.65)
             sym_lyr = symbol.symbolLayer(0)

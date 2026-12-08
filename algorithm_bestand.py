@@ -102,8 +102,8 @@ class ForstTreeTopsVoronoi(QgsProcessingAlgorithm):
     # =========================================================================
     def add_advanced_param(self, param, decimals=2):
         """Markiert einen Parameter als erweiterte Einstellung und setzt die Nachkommastellen."""
-        param.setFlags(param.flags() | QgsProcessingParameterDefinition.FlagAdvanced)
-        if isinstance(param, QgsProcessingParameterNumber) and param.dataType() == QgsProcessingParameterNumber.Double:
+        param.setFlags(param.flags() | QgsProcessingParameterDefinition.Flag.FlagAdvanced)
+        if isinstance(param, QgsProcessingParameterNumber) and param.dataType() == QgsProcessingParameterNumber.Type.Double:
             param.setMetadata({'widget_wrapper': {'decimals': decimals}})
         self.addParameter(param)
 
@@ -112,14 +112,14 @@ class ForstTreeTopsVoronoi(QgsProcessingAlgorithm):
         self.addParameter(QgsProcessingParameterFeatureSource(
             self.INPUT_AOI,
             self.tr('1. AOI / Grundstücke Layer'),
-            [QgsProcessing.TypeVectorPolygon]
+            [QgsProcessing.SourceType.TypeVectorPolygon]
         ))
 
         self.addParameter(QgsProcessingParameterField(
             self.GST_FIELD,
             self.tr('2. Feld für Grundstücksnummer/Bezeichnung'),
             parentLayerParameterName=self.INPUT_AOI,
-            type=QgsProcessingParameterField.Any,
+            type=QgsProcessingParameterField.DataType.Any,
             optional=True
         ))
 
@@ -137,7 +137,7 @@ class ForstTreeTopsVoronoi(QgsProcessingAlgorithm):
         self.add_advanced_param(QgsProcessingParameterNumber(
             self.MIN_TREE_HEIGHT,
             self.tr('── [Wipfel & Krone] Mindesthöhe für Baumwipfel (m)'),
-            type=QgsProcessingParameterNumber.Double,
+            type=QgsProcessingParameterNumber.Type.Double,
             defaultValue=2.0,
             minValue=0.1
         ))
@@ -145,7 +145,7 @@ class ForstTreeTopsVoronoi(QgsProcessingAlgorithm):
         self.add_advanced_param(QgsProcessingParameterNumber(
             self.WINDOW_SIZE_M,
             self.tr('── [Wipfel & Krone] Suchfenster-Durchmesser / Sliding Window (m)'),
-            type=QgsProcessingParameterNumber.Double,
+            type=QgsProcessingParameterNumber.Type.Double,
             defaultValue=5.5,
             minValue=1.0
         ))
@@ -153,7 +153,7 @@ class ForstTreeTopsVoronoi(QgsProcessingAlgorithm):
         self.add_advanced_param(QgsProcessingParameterNumber(
             self.SNAP_DIST_M,
             self.tr('── [Wipfel & Krone] Snap Distance für Doppelwipfel (m, max. halbes Suchfenster)'),
-            type=QgsProcessingParameterNumber.Double,
+            type=QgsProcessingParameterNumber.Type.Double,
             defaultValue=2.5,
             minValue=0.1
         ))
@@ -161,7 +161,7 @@ class ForstTreeTopsVoronoi(QgsProcessingAlgorithm):
         self.add_advanced_param(QgsProcessingParameterNumber(
             self.MAX_CROWN_RADIUS,
             self.tr('── [Wipfel & Krone] Maximaler Kronenradius auf Blößen (m)'),
-            type=QgsProcessingParameterNumber.Double,
+            type=QgsProcessingParameterNumber.Type.Double,
             defaultValue=8.0,
             minValue=1.0
         ))
@@ -197,7 +197,7 @@ class ForstTreeTopsVoronoi(QgsProcessingAlgorithm):
         self.add_advanced_param(QgsProcessingParameterNumber(
             self.ERNTEVERLUST_PCT,
             self.tr('── [Standort & Vorrat] Ernteverlust für EFM in % (Rinde, Stock, Zopf)'),
-            type=QgsProcessingParameterNumber.Double,
+            type=QgsProcessingParameterNumber.Type.Double,
             defaultValue=15.0,
             minValue=0.0,
             maxValue=50.0
@@ -207,7 +207,7 @@ class ForstTreeTopsVoronoi(QgsProcessingAlgorithm):
         self.add_advanced_param(QgsProcessingParameterNumber(
             self.MIN_BESTAND_M2,
             self.tr('── [Bestandesklassen] Mindestfläche je Bestandesklasse (m²)'),
-            type=QgsProcessingParameterNumber.Double,
+            type=QgsProcessingParameterNumber.Type.Double,
             defaultValue=1000.0,
             minValue=0.0
         ), decimals=0)
@@ -215,7 +215,7 @@ class ForstTreeTopsVoronoi(QgsProcessingAlgorithm):
         self.add_advanced_param(QgsProcessingParameterNumber(
             self.PLENTER_RADIUS,
             self.tr('── [Bestandesklassen] Plenter-Suchradius für Durchmischung (m)'),
-            type=QgsProcessingParameterNumber.Double,
+            type=QgsProcessingParameterNumber.Type.Double,
             defaultValue=14.0,
             minValue=2.0
         ))
@@ -223,7 +223,7 @@ class ForstTreeTopsVoronoi(QgsProcessingAlgorithm):
         self.add_advanced_param(QgsProcessingParameterNumber(
             self.PLENTER_MIN_CLASSES,
             self.tr('── [Bestandesklassen] Mindestanzahl Wuchsklassen für "Plenterartig"'),
-            type=QgsProcessingParameterNumber.Integer,
+            type=QgsProcessingParameterNumber.Type.Integer,
             defaultValue=3,
             minValue=2,
             maxValue=6
@@ -1052,7 +1052,7 @@ class ForstTreeTopsVoronoi(QgsProcessingAlgorithm):
         ]
         categories = list()
         for label, color_hex in stufen:
-            symbol = QgsSymbol.defaultSymbol(QgsWkbTypes.PolygonGeometry)
+            symbol = QgsSymbol.defaultSymbol(QgsWkbTypes.GeometryType.PolygonGeometry)
             symbol.setColor(QColor(color_hex))
             symbol.setOpacity(0.70)
             categories.append(QgsRendererCategory(label, symbol, label))
@@ -1086,7 +1086,7 @@ class ForstTreeTopsVoronoi(QgsProcessingAlgorithm):
         bhd_size_expr = f'scale_linear(clamp(1, "BHD", {max_bhd}), 1, {max_bhd}, 0.1, 2.0)'
 
         ranges = list()
-        geom_type = QgsWkbTypes.PointGeometry if is_point else QgsWkbTypes.PolygonGeometry
+        geom_type = QgsWkbTypes.GeometryType.PointGeometry if is_point else QgsWkbTypes.GeometryType.PolygonGeometry
 
         for low, high, label, color_hex in classes:
             symbol = QgsSymbol.defaultSymbol(geom_type)

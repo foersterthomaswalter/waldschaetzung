@@ -547,20 +547,21 @@ class ForstHangneigungAnalyse(QgsProcessingAlgorithm):
                         geom = geom.makeValid()
                     if geom.isNull() or geom.isEmpty():
                         continue
-                    try:
-                        geom.transform(tr_to_target)
-                        val_name = str(feat[name_col]).strip() if (name_col and feat[name_col] not in (None, 'NULL')) else ''
-                        val_cat = str(feat[cat_col]).strip() if (cat_col and feat[cat_col] not in (None, 'NULL')) else ''
-
-                        new_feat = QgsFeature()
-                        new_feat.setGeometry(geom)
-                        new_feat.setAttributes([
-                            val_name if val_name else None,
-                            val_cat if val_cat else None
-                        ])
-                        road_feats.append(new_feat)
-                    except Exception:
+                    res = geom.transform(tr_to_target)
+                    if res != 0 or geom.isNull() or geom.isEmpty():
+                        feedback.pushDebugInfo('Überspringe nicht transformierbares Wegsegment.')
                         continue
+
+                    val_name = str(feat[name_col]).strip() if (name_col and feat[name_col] not in (None, 'NULL')) else ''
+                    val_cat = str(feat[cat_col]).strip() if (cat_col and feat[cat_col] not in (None, 'NULL')) else ''
+
+                    new_feat = QgsFeature()
+                    new_feat.setGeometry(geom)
+                    new_feat.setAttributes([
+                        val_name if val_name else None,
+                        val_cat if val_cat else None
+                    ])
+                    road_feats.append(new_feat)
 
             if road_feats:
                 roads_prov.addFeatures(road_feats)

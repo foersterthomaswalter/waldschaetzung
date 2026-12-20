@@ -1,18 +1,30 @@
+from .result_storage import default_folder
 import os
 import time
 from collections import Counter
+from .forest_metrics import enrich_areas, EXTRA_FIELDS, SPECIES_COLUMNS, table_rows, write_csv, write_xlsx, get_layer, key
 from qgis.PyQt.QtCore import QCoreApplication, QVariant
 from qgis.PyQt.QtGui import QColor, QIcon
 from qgis.core import (
     QgsProcessing,
+    QgsFeatureSource,
+    QgsProcessingException,
+    QgsApplication,
+    QgsGeometry,
+    QgsUnitTypes,
+    QgsExpression,
+    NULL,
     QgsProcessingAlgorithm,
     QgsProcessingParameterDefinition,
     QgsProcessingParameterFeatureSource,
     QgsProcessingParameterField,
     QgsProcessingParameterNumber,
+    QgsProcessingParameterEnum,
     QgsProcessingParameterFolderDestination,
+    QgsProcessingOutputFile, QgsProcessingOutputVectorLayer,
     QgsProcessingUtils,
     QgsVectorLayer,
+    QgsFeature,
     QgsField,
     QgsProject,
     QgsSymbol,
@@ -35,7 +47,13 @@ class ForstUnterabteilungAnalyse(QgsProcessingAlgorithm):
     INPUT_BESTAND = 'INPUT_BESTAND'
     INPUT_BRINGUNG = 'INPUT_BRINGUNG'
     INPUT_TREETOPS = 'INPUT_TREETOPS'
+    INPUT_CROWNS = 'INPUT_CROWNS'
     MIN_UA_M2 = 'MIN_UA_M2'
+    MIN_WIDTH = 'MIN_WIDTH'
+    BRING_MODE = 'BRING_MODE'
+    BRING_MIN_SHARE = 'BRING_MIN_SHARE'
+    PRIORITY = 'PRIORITY'
+    INPUT_MANUAL_UA = 'INPUT_MANUAL_UA'
     SIMPLIFY_TOLERANCE = 'SIMPLIFY_TOLERANCE'
     OUTPUT_FOLDER = 'OUTPUT_FOLDER'
 
@@ -45,6 +63,9 @@ class ForstUnterabteilungAnalyse(QgsProcessingAlgorithm):
     def tr(self, string):
         return QCoreApplication.translate('Processing', string)
 
+    def flags(self):
+        return super().flags() | QgsProcessingAlgorithm.FlagNoThreading
+
     def createInstance(self):
         return ForstUnterabteilungAnalyse()
 
@@ -52,7 +73,7 @@ class ForstUnterabteilungAnalyse(QgsProcessingAlgorithm):
         return 'forstunterabteilunganalyse'
 
     def displayName(self):
-        return self.tr('Unterabteilung: Forstliche Einheiten & Operat')
+        return self.tr('3 · Unterabteilung: Forstliche Einheiten & Operat')
 
     def group(self):
         return ''
@@ -61,14 +82,14 @@ class ForstUnterabteilungAnalyse(QgsProcessingAlgorithm):
         return ''
 
     def icon(self):
-        icon_path = os.path.join(os.path.dirname(__file__), 'unterabteilung.png')
+        icon_path = os.path.join(os.path.dirname(__file__), 'unterabteilung.svg')
         return QIcon(icon_path)
 
     def shortHelpString(self):
         return self.tr(
-            'Behält die Bestandesklassen (03_Bestandesklassen) als Hauptabteilungen (1, 2, 3, ...) '
-            'unverändert bei, unterteilt diese nach Bringung (Wege & Hangneigung) in '
-            'Unterabteilungen (1a, 1b, 1c, ...) und vereinfacht die Grenzlinien topologisch.'
+            'Optimiert zusammenhängende Unterabteilungen innerhalb jeder Grundstücksfläche. '
+            'Mindestfläche, Breite, Bringungsanteile und bestandesübergreifende Zusammenführung sind einstellbar. '
+            'Manuell korrigierte Unterabteilungen können ohne geometrische Änderungen neu ausgewertet werden.'
         )
 
     # =========================================================================
@@ -82,6 +103,8 @@ class ForstUnterabteilungAnalyse(QgsProcessingAlgorithm):
         self.addParameter(param)
 
     def initAlgorithm(self, config=None):
+        self.addOutput(QgsProcessingOutputFile('OUTPUT_GPKG','GeoPackage Unterabteilungen'))
+        self.addOutput(QgsProcessingOutputVectorLayer('OUTPUT_UNTERABTEILUNGEN','Unterabteilungen',QgsProcessing.TypeVectorPolygon))
         # --- 3.1 Haupt-Eingaben (immer sichtbar) ---
         self.addParameter(QgsProcessingParameterFeatureSource(
             self.INPUT_GST,
@@ -99,27 +122,47 @@ class ForstUnterabteilungAnalyse(QgsProcessingAlgorithm):
 
         self.addParameter(QgsProcessingParameterFeatureSource(
             self.INPUT_BESTAND,
-            self.tr('3. Bestandesklassen-Layer (03_Bestandesklassen)'),
+            self.tr('3. Bestandesklassen'),
             [QgsProcessing.SourceType.TypeVectorPolygon]
         ))
 
         self.addParameter(QgsProcessingParameterFeatureSource(
             self.INPUT_BRINGUNG,
-            self.tr('4. Bringungs-Layer (05_EZG_Betriebsklassen oder 04_EZG_Hangneigung)'),
+            self.tr('4. Bringungsflächen (oder bisherige Bringungseinheiten)'),
             [QgsProcessing.SourceType.TypeVectorPolygon]
         ))
 
         self.addParameter(QgsProcessingParameterFeatureSource(
             self.INPUT_TREETOPS,
-            self.tr('5. Einzelbaum-Layer (01_Tree_Tops_Punkte)'),
+            self.tr('5. Einzelbaum-Layer (Original oder klassifizierte Baumpunkte)'),
             [QgsProcessing.SourceType.TypeVectorPoint]
         ))
 
+        self.addParameter(QgsProcessingParameterFeatureSource(
+            self.INPUT_CROWNS, self.tr('6. Kronenlayer aus Bestand (optional für Überschirmung/Kronenanteile)'),
+            [QgsProcessing.SourceType.TypeVectorPolygon], optional=True
+        ))
         self.addParameter(QgsProcessingParameterFolderDestination(
             self.OUTPUT_FOLDER,
-            self.tr('6. Zielordner für Ergebnisse')
+            self.tr('7. Dauerhafter Zielordner (GeoPackage)'), defaultValue=default_folder()
         ))
 
+        self.addParameter(QgsProcessingParameterFeatureSource(
+            self.INPUT_MANUAL_UA, self.tr('8. Manuell korrigierte Unterabteilungen (optional: nur Kennzahlen neu berechnen)'),
+            [QgsProcessing.SourceType.TypeVectorPolygon], optional=True))
+        self.addParameter(QgsProcessingParameterFeatureSource('INPUT_PREVIOUS_UA','Vorherige Unterabteilungen mit ua_id (optional: ID-Übernahme bei beiderseits ≥ 80 % Überlappung)',[QgsProcessing.TypeVectorPolygon],optional=True))
+        self.addParameter(QgsProcessingParameterEnum(self.BRING_MODE,
+            self.tr('9. Bringung berücksichtigen'),
+            options=['Flächenanteile / kleine Bringungsteile zusammenführen','Bringung räumlich trennen (Mindestgröße kann Grenzen verändern)'],defaultValue=0))
+        self.addParameter(QgsProcessingParameterEnum(self.PRIORITY,
+            self.tr('10. Priorität der Flächenbildung'),
+            options=['Mindestfläche priorisieren (innerhalb Grundstück)','Bestandesgrenzen erhalten'],defaultValue=0))
+        self.add_advanced_param(QgsProcessingParameterNumber(self.MIN_WIDTH,
+            self.tr('Mindestbreite / Mindestdurchmesser des Innenkerns (m, 0 = aus)'),
+            type=QgsProcessingParameterNumber.Type.Double,defaultValue=10.,minValue=0.,maxValue=100.),decimals=1)
+        self.add_advanced_param(QgsProcessingParameterNumber(self.BRING_MIN_SHARE,
+            self.tr('Bringung: Mindestanteil eines separaten Teilstücks am Bestand (%)'),
+            type=QgsProcessingParameterNumber.Type.Double,defaultValue=20.,minValue=0.,maxValue=50.),decimals=1)
         # --- 3.2 Erweiterte Parameter: Mindestgröße & Grenz-Vereinfachung ---
         self.add_advanced_param(QgsProcessingParameterNumber(
             self.MIN_UA_M2,
@@ -133,7 +176,7 @@ class ForstUnterabteilungAnalyse(QgsProcessingAlgorithm):
             self.SIMPLIFY_TOLERANCE,
             self.tr('── [Unterabteilung] Grenz-Vereinfachung / Glättungsfaktor in Metern (0 = aus)'),
             type=QgsProcessingParameterNumber.Type.Double,
-            defaultValue=1.5,
+            defaultValue=5.0,
             minValue=0.0,
             maxValue=25.0
         ), decimals=1)
@@ -141,8 +184,18 @@ class ForstUnterabteilungAnalyse(QgsProcessingAlgorithm):
     # =========================================================================
     # 4. HILFSMETHODEN
     # =========================================================================
+    def load_result_layer(self, context, layer):
+        if layer.isValid():
+            from .presentation import configure_table,save_default_style
+            configure_table(layer);save_default_style(layer)
+            if context.project() is not None:context.project().addMapLayer(layer)
+
     def run_alg(self, alg_id, params, context, feedback):
         """Kurzform für processing.run als Child-Algorithmus."""
+        if feedback.isCanceled():
+            raise QgsProcessingException('Berechnung abgebrochen.')
+        from .spatial_index import prepare_operands
+        prepare_operands(alg_id,params,context,feedback)
         return processing.run(
             alg_id,
             params,
@@ -152,21 +205,17 @@ class ForstUnterabteilungAnalyse(QgsProcessingAlgorithm):
         ).get('OUTPUT')
 
     def add_spatial_index(self, layer_path, context, feedback):
-        """Erstellt einen räumlichen Index für schnellere Verschneidungen ohne Warnmeldungen."""
-        if layer_path:
-            self.run_alg('native:createspatialindex', {'INPUT': layer_path}, context, feedback)
-        return layer_path
+        from .spatial_index import ensure_index
+        return ensure_index(layer_path,context,feedback)
 
     def get_safe_path(self, folder, filename):
         """Erzeugt einen eindeutigen Dateipfad (falls Datei gesperrt ist, mit Zeitstempel)."""
         path = os.path.join(folder, filename)
-        if os.path.exists(path):
-            try:
-                os.remove(path)
-            except OSError:
-                base, ext = os.path.splitext(filename)
-                stamp = time.strftime('%H%M%S')
-                path = os.path.join(folder, f'{base}_{stamp}{ext}')
+        stem, ext = os.path.splitext(filename)
+        i = 1
+        while os.path.exists(path):
+            path = os.path.join(folder, f'{stem}_{i:03d}{ext}')
+            i += 1
         return path
 
     def index_to_letters(self, idx):
@@ -191,502 +240,315 @@ class ForstUnterabteilungAnalyse(QgsProcessingAlgorithm):
         gst_field = gst_fields[0] if gst_fields else ''
         min_ua_m2 = self.parameterAsDouble(parameters, self.MIN_UA_M2, context)
         simplify_tol = self.parameterAsDouble(parameters, self.SIMPLIFY_TOLERANCE, context)
-        out_folder = self.parameterAsString(parameters, self.OUTPUT_FOLDER, context)
-        os.makedirs(out_folder, exist_ok=True)
+        from .result_storage import permanent_folder
+        out_folder = permanent_folder(self.parameterAsString(parameters, self.OUTPUT_FOLDER, context),context,feedback)
 
-        ua_gpkg_path = self.get_safe_path(out_folder, '04_Forstliche_Unterabteilungen.gpkg')
-        ua_csv_path = self.get_safe_path(out_folder, '04_Forstliche_Unterabteilungen_Tabelle.csv')
+        from .result_storage import save_named_package,unique_path,uri,add_permanent,read_named_package
+        ua_gpkg_path = unique_path(out_folder,'Unterabteilungen')
+        ua_csv_path = self.get_safe_path(out_folder, 'Unterabteilungen.csv')
+        species_csv_path = self.get_safe_path(out_folder, 'Baumarten_je_Unterabteilung.csv')
+        bring_csv_path = self.get_safe_path(out_folder, 'Bringungsanteile_je_Unterabteilung.csv')
+        stand_csv_path = self.get_safe_path(out_folder, 'Bestandesanteile_je_Unterabteilung.csv')
+        xlsx_path = self.get_safe_path(out_folder, 'Forstoperat.xlsx')
 
         gst_source = self.parameterAsSource(parameters, self.INPUT_GST, context)
+        if not gst_source:
+            raise QgsProcessingException('Bitte einen gültigen Grundstückslayer auswählen.')
         target_crs = gst_source.sourceCrs()
+        if target_crs.isGeographic() or target_crs.mapUnits() != QgsUnitTypes.DistanceMeters:
+            raise QgsProcessingException('Der Grundstückslayer muss ein projiziertes CRS mit Metern besitzen.')
 
-        # ---------------------------------------------------------------------
-        # 5.2 Hauptabteilungen (1, 2, 3...) aus GST + Bestandesklassen bilden
-        # ---------------------------------------------------------------------
-        feedback.pushInfo('1. Bilde unveränderte Hauptabteilungen (1, 2, 3...) aus Bestandesklassen & GST...')
-        avail_fields = [f.name() for f in gst_source.fields()] if gst_source else list()
-        chosen_col = ''
-        if gst_field and gst_field in avail_fields:
-            chosen_col = gst_field
-        elif 'GST' in avail_fields:
-            chosen_col = 'GST'
-        elif 'GNR' in avail_fields:
-            chosen_col = 'GNR'
-        elif 'GSTNR' in avail_fields:
-            chosen_col = 'GSTNR'
+        # 5.2 Prepare the original inputs, then work on each individual parcel.
+        from .area_optimizer import (parts, union, validate, merge_small, simplify,
+             attach_trees, area_shares, shares_text, feature_index, width_ok, compactness,
+             EPS, CHECK, check_cancel, prepared_engine, clipped)
+        from .forest_metrics import poly, num, val
+        min_width = self.parameterAsDouble(parameters,self.MIN_WIDTH,context)
+        share_mode = self.parameterAsEnum(parameters,self.BRING_MODE,context)==0
+        preserve = self.parameterAsEnum(parameters,self.PRIORITY,context)==1
+        fraction = self.parameterAsDouble(parameters,self.BRING_MIN_SHARE,context)/100.0
 
-        gst_expr = f'to_string("{chosen_col}")' if chosen_col else 'to_string($id)'
+        from .processing_inputs import calculation_input
+        def prepared(param):
+            raw=calculation_input(self,parameters,param,context,feedback)
+            a=self.run_alg('native:fixgeometries',{'INPUT':raw,'METHOD':1,'OUTPUT':'TEMPORARY_OUTPUT'},context,feedback)
+            a=self.run_alg('native:reprojectlayer',{'INPUT':a,'TARGET_CRS':target_crs,'OUTPUT':'TEMPORARY_OUTPUT'},context,feedback)
+            return get_layer(self.run_alg('native:fixgeometries',{'INPUT':a,'METHOD':1,'OUTPUT':'TEMPORARY_OUTPUT'},context,feedback),context)
 
-        gst_raw = self.run_alg('native:savefeatures', {
-            'INPUT': parameters[self.INPUT_GST],
-            'OUTPUT': 'TEMPORARY_OUTPUT'
-        }, context, feedback)
-
-        gst_fixed = self.run_alg('native:fixgeometries', {
-            'INPUT': gst_raw,
-            'METHOD': 1,
-            'OUTPUT': 'TEMPORARY_OUTPUT'
-        }, context, feedback)
-
-        gst_prep = self.run_alg('native:fieldcalculator', {
-            'INPUT': gst_fixed,
-            'FIELD_NAME': 'GST',
-            'FIELD_TYPE': 2,
-            'FIELD_LENGTH': 50,
-            'FORMULA': gst_expr,
-            'OUTPUT': 'TEMPORARY_OUTPUT'
-        }, context, feedback)
-
-        gst_clean = self.run_alg('native:retainfields', {
-            'INPUT': gst_prep,
-            'FIELDS': ['GST'],
-            'OUTPUT': 'TEMPORARY_OUTPUT'
-        }, context, feedback)
-        self.add_spatial_index(gst_clean, context, feedback)
-
-        bestand_raw = self.run_alg('native:savefeatures', {
-            'INPUT': parameters[self.INPUT_BESTAND],
-            'OUTPUT': 'TEMPORARY_OUTPUT'
-        }, context, feedback)
-
-        bestand_rep = self.run_alg('native:reprojectlayer', {
-            'INPUT': bestand_raw,
-            'TARGET_CRS': target_crs,
-            'OUTPUT': 'TEMPORARY_OUTPUT'
-        }, context, feedback)
-
-        bestand_fixed = self.run_alg('native:fixgeometries', {
-            'INPUT': bestand_rep,
-            'METHOD': 1,
-            'OUTPUT': 'TEMPORARY_OUTPUT'
-        }, context, feedback)
-
-        bestand_clean = self.run_alg('native:retainfields', {
-            'INPUT': bestand_fixed,
-            'FIELDS': ['Bestandesklasse'],
-            'OUTPUT': 'TEMPORARY_OUTPUT'
-        }, context, feedback)
-        self.add_spatial_index(bestand_clean, context, feedback)
-
-        # Hauptabteilungen = GST + Bestandesklasse (einzelne zusammenhängende Flächen)
-        abt_int = self.run_alg('native:intersection', {
-            'INPUT': gst_clean,
-            'OVERLAY': bestand_clean,
-            'INPUT_FIELDS': ['GST'],
-            'OVERLAY_FIELDS': ['Bestandesklasse'],
-            'OUTPUT': 'TEMPORARY_OUTPUT'
-        }, context, feedback)
-
-        abt_diss = self.run_alg('native:dissolve', {
-            'INPUT': abt_int,
-            'FIELD': ['GST', 'Bestandesklasse'],
-            'OUTPUT': 'TEMPORARY_OUTPUT'
-        }, context, feedback)
-
-        abt_single = self.run_alg('native:multiparttosingleparts', {
-            'INPUT': abt_diss,
-            'OUTPUT': 'TEMPORARY_OUTPUT'
-        }, context, feedback)
-
-        abt_sorted = self.run_alg('native:orderbyexpression', {
-            'INPUT': abt_single,
-            'EXPRESSION': '"GST" || \'_\' || to_string(round(y(centroid($geometry)) * -1, 0))',
-            'ASCENDING': True,
-            'NULLS_FIRST': False,
-            'OUTPUT': 'TEMPORARY_OUTPUT'
-        }, context, feedback)
-
-        abteilungen_layer = self.run_alg('native:fieldcalculator', {
-            'INPUT': abt_sorted,
-            'FIELD_NAME': 'abt_nr',
-            'FIELD_TYPE': 1,
-            'FIELD_LENGTH': 10,
-            'FORMULA': '$id',
-            'OUTPUT': 'TEMPORARY_OUTPUT'
-        }, context, feedback)
-        self.add_spatial_index(abteilungen_layer, context, feedback)
-
-        # ---------------------------------------------------------------------
-        # 5.3 Bringungs-Layer aufbereiten & Hauptabteilungen in 1a, 1b, 1c unterteilen
-        # ---------------------------------------------------------------------
-        feedback.pushInfo('2. Unterteile Hauptabteilungen nach Bringung (Wege & Hangneigung) in 1a, 1b, 1c...')
-        bring_source = self.parameterAsSource(parameters, self.INPUT_BRINGUNG, context)
-        bring_avail = [f.name() for f in bring_source.fields()] if bring_source else list()
-        has_weg_ezg = 'Bringungs_EZG' in bring_avail
-
-        bring_keep_fields = ['klasse', 'betriebsklasse']
+        gst_layer=prepared(self.INPUT_GST)
+        st_layer=prepared(self.INPUT_BESTAND)
+        br_layer=prepared(self.INPUT_BRINGUNG)
+        if 'Bestandesklasse' not in st_layer.fields().names():
+            raise QgsProcessingException('Bestandesklassen-Layer benötigt Bestandesklasse.')
+        bring_fields=['klasse','betriebsklasse']
+        has_weg_ezg='Bringungs_EZG' in br_layer.fields().names()
         if has_weg_ezg:
-            bring_keep_fields.extend(['Bringungs_EZG', 'Bringungsname', 'Bringungskategorie'])
+            bring_fields+=['Bringungs_EZG','Bringungsname','Bringungskategorie']
+            for n in ('Bringungsstatus','Verbindungsstatus','Erschliessungsstufe','Bringungs_ID'):
+                if n in br_layer.fields().names():bring_fields.append(n)
+        from .terrain_planning import WEIGHTED_FIELDS
+        bring_metrics=[n for n in WEIGHTED_FIELDS if n in br_layer.fields().names()]
+        stfs,stix=feature_index(st_layer)
+        brfs,brix=feature_index(br_layer)
+        avail_fields=gst_layer.fields().names()
+        chosen_col=gst_field if gst_field in avail_fields else next((n for n in ('GST','GNR','GSTNR') if n in avail_fields),None)
+        parcels=[]
+        for f in gst_layer.getFeatures():
+            gst=key(f,chosen_col) if chosen_col else str(f.id())
+            if gst is None: gst=str(f.id())
+            for g in parts(f.geometry()):
+                parcels.append((gst,g))
+        if not parcels: raise QgsProcessingException('Keine gültigen Grundstücke.')
+        expected_all=union(g for _,g in parcels)
+        validate([g for _,g in parcels],expected_all,'Grundstücke')
+        # Point data for merge scoring and later inventory; no volume re-estimation.
+        tops_source=self.parameterAsSource(parameters,self.INPUT_TREETOPS,context)
+        tops_avail=tops_source.fields().names() if tops_source else []
+        if not {'Baumhoehe','BHD','VFM'}.issubset(tops_avail):
+            raise QgsProcessingException('Baumpunkt-Layer benötigt Baumhoehe, BHD und VFM.')
+        has_efm='EFM' in tops_avail
+        tops_raw=calculation_input(self,parameters,self.INPUT_TREETOPS,context,feedback,tops_source)
+        # Reuse the clean private memory copy if it already has the desired
+        # CRS. Otherwise reproject directly (no unnecessary savefeatures file).
+        if isinstance(tops_raw,QgsVectorLayer) and tops_raw is not parameters[self.INPUT_TREETOPS] and tops_raw.crs()==target_crs:
+            tops_rep=tops_raw
+        else:
+            tops_rep=self.run_alg('native:reprojectlayer',{'INPUT':tops_raw,'TARGET_CRS':target_crs,'OUTPUT':'TEMPORARY_OUTPUT'},context,feedback)
+        ptfs,ptix=feature_index(get_layer(tops_rep,context))
+        self.add_spatial_index(tops_rep,context,feedback)
 
-        bring_raw = self.run_alg('native:savefeatures', {
-            'INPUT': parameters[self.INPUT_BRINGUNG],
-            'OUTPUT': 'TEMPORARY_OUTPUT'
-        }, context, feedback)
-
-        bring_rep = self.run_alg('native:reprojectlayer', {
-            'INPUT': bring_raw,
-            'TARGET_CRS': target_crs,
-            'OUTPUT': 'TEMPORARY_OUTPUT'
-        }, context, feedback)
-
-        bring_fixed = self.run_alg('native:fixgeometries', {
-            'INPUT': bring_rep,
-            'METHOD': 1,
-            'OUTPUT': 'TEMPORARY_OUTPUT'
-        }, context, feedback)
-
-        bring_clean = self.run_alg('native:retainfields', {
-            'INPUT': bring_fixed,
-            'FIELDS': bring_keep_fields,
-            'OUTPUT': 'TEMPORARY_OUTPUT'
-        }, context, feedback)
-        self.add_spatial_index(bring_clean, context, feedback)
-
-        # Verschneidung der unveränderten Hauptabteilungen mit der Bringung
-        ua_int = self.run_alg('native:intersection', {
-            'INPUT': abteilungen_layer,
-            'OVERLAY': bring_clean,
-            'INPUT_FIELDS': ['abt_nr', 'GST', 'Bestandesklasse'],
-            'OVERLAY_FIELDS': bring_keep_fields,
-            'OUTPUT': 'TEMPORARY_OUTPUT'
-        }, context, feedback)
-
-        ua_int_poly = self.run_alg('native:extractbyexpression', {
-            'INPUT': ua_int,
-            'EXPRESSION': "geometry_type($geometry) = 'Polygon' AND area($geometry) > 0.01",
-            'OUTPUT': 'TEMPORARY_OUTPUT'
-        }, context, feedback)
-
-        group_fields = ['abt_nr', 'GST', 'Bestandesklasse'] + bring_keep_fields
-        ua_diss = self.run_alg('native:dissolve', {
-            'INPUT': ua_int_poly,
-            'FIELD': group_fields,
-            'OUTPUT': 'TEMPORARY_OUTPUT'
-        }, context, feedback)
-
-        merged_all_ua = self.run_alg('native:multiparttosingleparts', {
-            'INPUT': ua_diss,
-            'OUTPUT': 'TEMPORARY_OUTPUT'
-        }, context, feedback)
-
-        # 1. Topologische Grenz-Vereinfachung (falls > 0)
-        if simplify_tol > 0:
-            feedback.pushInfo(f'   -> Vereinfache Grenzlinien topologisch (Faktor: {simplify_tol:.1f} m)...')
-            ua_lines = self.run_alg('native:polygonstolines', {
-                'INPUT': merged_all_ua,
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            }, context, feedback)
-
-            ua_lines_diss = self.run_alg('native:dissolve', {
-                'INPUT': ua_lines,
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            }, context, feedback)
-
-            ua_lines_simp = self.run_alg('native:simplifygeometries', {
-                'INPUT': ua_lines_diss,
-                'METHOD': 0,
-                'TOLERANCE': simplify_tol,
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            }, context, feedback)
-
-            ua_lines_smooth = self.run_alg('native:smoothgeometry', {
-                'INPUT': ua_lines_simp,
-                'ITERATIONS': 2,
-                'OFFSET': 0.25,
-                'MAX_ANGLE': 180.0,
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            }, context, feedback)
-
-            gst_border = self.run_alg('native:polygonstolines', {
-                'INPUT': gst_clean,
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            }, context, feedback)
-
-            all_borders = self.run_alg('native:mergevectorlayers', {
-                'LAYERS': [ua_lines_smooth, gst_border],
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            }, context, feedback)
-
-            rebuilt_polys = self.run_alg('native:polygonize', {
-                'INPUT': all_borders,
-                'KEEP_FIELDS': False,
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            }, context, feedback)
-            self.add_spatial_index(rebuilt_polys, context, feedback)
-
-            rebuilt_clip_raw = self.run_alg('native:clip', {
-                'INPUT': rebuilt_polys,
-                'OVERLAY': gst_clean,
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            }, context, feedback)
-
-            rebuilt_clip = self.run_alg('native:extractbyexpression', {
-                'INPUT': rebuilt_clip_raw,
-                'EXPRESSION': "geometry_type($geometry) = 'Polygon' AND area($geometry) > 0.01",
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            }, context, feedback)
-
-            rebuilt_single = self.run_alg('native:multiparttosingleparts', {
-                'INPUT': rebuilt_clip,
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            }, context, feedback)
-
-            rebuilt_with_id = self.run_alg('native:fieldcalculator', {
-                'INPUT': rebuilt_single,
-                'FIELD_NAME': 'poly_id',
-                'FIELD_TYPE': 1,
-                'FIELD_LENGTH': 10,
-                'FORMULA': '$id',
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            }, context, feedback)
-
-            rebuilt_pts = self.run_alg('native:pointonsurface', {
-                'INPUT': rebuilt_with_id,
-                'ALL_PARTS': False,
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            }, context, feedback)
-            self.add_spatial_index(rebuilt_pts, context, feedback)
-            self.add_spatial_index(merged_all_ua, context, feedback)
-
-            rebuilt_joined = self.run_alg('native:joinattributesbylocation', {
-                'INPUT': rebuilt_pts,
-                'PREDICATE': list((0,)),
-                'JOIN': merged_all_ua,
-                'JOIN_FIELDS': group_fields,
-                'METHOD': 1,
-                'DISCARD_NONMATCHING': False,
-                'PREFIX': '',
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            }, context, feedback)
-
-            merged_all_ua = self.run_alg('native:joinattributestable', {
-                'INPUT': rebuilt_with_id,
-                'FIELD': 'poly_id',
-                'INPUT_2': rebuilt_joined,
-                'FIELD_2': 'poly_id',
-                'FIELDS_TO_COPY': group_fields,
-                'METHOD': 1,
-                'DISCARD_NONMATCHING': False,
-                'PREFIX': '',
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            }, context, feedback)
-
-        # 2. Alle Kleinstflächen (< min_ua_m2) & Löcher innerhalb jeder Abteilung restlos verschmelzen!
-        feedback.pushInfo(f'   -> Bereinige alle Teilflächen unter {min_ua_m2:.0f} m² und schließe alle Löcher...')
-        ua_lyr = QgsProcessingUtils.mapLayerFromString(merged_all_ua, context)
-        clean_parts = list()
-
-        if ua_lyr:
-            abt_ids = sorted(list(set(f['abt_nr'] for f in ua_lyr.getFeatures() if f['abt_nr'] is not None)))
-            for abt_id in abt_ids:
-                abt_sub = self.run_alg('native:extractbyexpression', {
-                    'INPUT': merged_all_ua,
-                    'EXPRESSION': f'"abt_nr" = {abt_id}',
-                    'OUTPUT': 'TEMPORARY_OUTPUT'
-                }, context, feedback)
-
-                if min_ua_m2 > 0:
-                    prev_count = -1
-                    for _ in range(40):
-                        sub_lyr = QgsProcessingUtils.mapLayerFromString(abt_sub, context)
-                        if not sub_lyr or sub_lyr.featureCount() <= 1:
-                            break
-                        small_ids = [f.id() for f in sub_lyr.getFeatures() if f.geometry().area() < min_ua_m2]
-                        if not small_ids:
-                            break
-
-                        # Wenn MODE 1 (längste Kante) wegen Punktberührung stockt -> MODE 2 (größte Fläche)
-                        elim_mode = 2 if len(small_ids) == prev_count else 1
-                        prev_count = len(small_ids)
-
-                        sub_lyr.selectByIds(small_ids)
-                        elim = self.run_alg('qgis:eliminateselectedpolygons', {
-                            'INPUT': sub_lyr,
-                            'MODE': elim_mode,
-                            'OUTPUT': 'TEMPORARY_OUTPUT'
-                        }, context, feedback)
-                        elim_poly = self.run_alg('native:extractbyexpression', {
-                            'INPUT': elim,
-                            'EXPRESSION': "geometry_type($geometry) = 'Polygon' AND area($geometry) > 0.01",
-                            'OUTPUT': 'TEMPORARY_OUTPUT'
-                        }, context, feedback)
-                        abt_sub = self.run_alg('native:multiparttosingleparts', {
-                            'INPUT': elim_poly,
-                            'OUTPUT': 'TEMPORARY_OUTPUT'
-                        }, context, feedback)
-
-                abt_no_holes = self.run_alg('native:deleteholes', {
-                    'INPUT': abt_sub,
-                    'MIN_AREA': 0.0,
-                    'OUTPUT': 'TEMPORARY_OUTPUT'
-                }, context, feedback)
-
-                abt_final_sub = self.run_alg('native:multiparttosingleparts', {
-                    'INPUT': abt_no_holes,
-                    'OUTPUT': 'TEMPORARY_OUTPUT'
-                }, context, feedback)
-                clean_parts.append(abt_final_sub)
-
-        merged_all_ua = self.run_alg('native:mergevectorlayers', {
-            'LAYERS': clean_parts,
-            'OUTPUT': 'TEMPORARY_OUTPUT'
-        }, context, feedback)
-        self.add_spatial_index(merged_all_ua, context, feedback)
-
-        # 3. Eventuelle Restlöcher zwischen Abteilungen innerhalb der AOI (gst_clean) lückenlos auffüllen
-        gaps_raw = self.run_alg('native:difference', {
-            'INPUT': gst_clean,
-            'OVERLAY': merged_all_ua,
-            'OUTPUT': 'TEMPORARY_OUTPUT'
-        }, context, feedback)
-
-        gaps_poly = self.run_alg('native:extractbyexpression', {
-            'INPUT': gaps_raw,
-            'EXPRESSION': "geometry_type($geometry) = 'Polygon' AND area($geometry) > 0.05",
-            'OUTPUT': 'TEMPORARY_OUTPUT'
-        }, context, feedback)
-
-        gaps_lyr = QgsProcessingUtils.mapLayerFromString(gaps_poly, context)
-        if gaps_lyr and gaps_lyr.featureCount() > 0:
-            gaps_single = self.run_alg('native:multiparttosingleparts', {
-                'INPUT': gaps_poly,
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            }, context, feedback)
-
-            merged_with_gaps = self.run_alg('native:mergevectorlayers', {
-                'LAYERS': [merged_all_ua, gaps_single],
-                'OUTPUT': 'TEMPORARY_OUTPUT'
-            }, context, feedback)
-
-            mg_lyr = QgsProcessingUtils.mapLayerFromString(merged_with_gaps, context)
-            if mg_lyr:
-                empty_ids = [f.id() for f in mg_lyr.getFeatures() if f['abt_nr'] is None]
-                if empty_ids:
-                    mg_lyr.selectByIds(empty_ids)
-                    filled_raw = self.run_alg('qgis:eliminateselectedpolygons', {
-                        'INPUT': mg_lyr,
-                        'MODE': 2,
-                        'OUTPUT': 'TEMPORARY_OUTPUT'
-                    }, context, feedback)
-                    filled_poly = self.run_alg('native:extractbyexpression', {
-                        'INPUT': filled_raw,
-                        'EXPRESSION': "geometry_type($geometry) = 'Polygon' AND area($geometry) > 0.01",
-                        'OUTPUT': 'TEMPORARY_OUTPUT'
-                    }, context, feedback)
-                    merged_all_ua = self.run_alg('native:multiparttosingleparts', {
-                        'INPUT': filled_poly,
-                        'OUTPUT': 'TEMPORARY_OUTPUT'
-                    }, context, feedback)
-
-        # 4. Globaler Abschluss-Merge: Garantiert KEINE Unterabteilung unter min_ua_m2 übrig lassen!
-        if min_ua_m2 > 0:
-            feedback.pushInfo(f'   -> Ordne alle verbliebenen Teilflächen unter {min_ua_m2:.0f} m² Nachbar-Unterabteilungen zu...')
-            prev_small = -1
-            for _ in range(50):
-                chk_lyr = QgsProcessingUtils.mapLayerFromString(merged_all_ua, context)
-                if not chk_lyr or chk_lyr.featureCount() <= 1:
-                    break
-
-                small_ids = [f.id() for f in chk_lyr.getFeatures() if f.geometry().area() < min_ua_m2]
-                if not small_ids:
-                    break
-
-                elim_mode = 2 if len(small_ids) == prev_small else 1
-                prev_small = len(small_ids)
-
-                chk_lyr.selectByIds(small_ids)
-                elim_all = self.run_alg('qgis:eliminateselectedpolygons', {
-                    'INPUT': chk_lyr,
-                    'MODE': elim_mode,
-                    'OUTPUT': 'TEMPORARY_OUTPUT'
-                }, context, feedback)
-
-                elim_all_poly = self.run_alg('native:extractbyexpression', {
-                    'INPUT': elim_all,
-                    'EXPRESSION': "geometry_type($geometry) = 'Polygon' AND area($geometry) > 0.01",
-                    'OUTPUT': 'TEMPORARY_OUTPUT'
-                }, context, feedback)
-
-                merged_all_ua = self.run_alg('native:multiparttosingleparts', {
-                    'INPUT': elim_all_poly,
-                    'OUTPUT': 'TEMPORARY_OUTPUT'
-                }, context, feedback)
-
-        # ---------------------------------------------------------------------
-        # 5.4 Unterabteilungen als 1a, 1b, 1c (bzw. 1 ohne Buchstabe bei nur 1 Teil) benennen
-        # ---------------------------------------------------------------------
-        feedback.pushInfo('3. Vergebe Unterabteilungs-Namen (1a, 1b, 1c, ...)...')
-        merged_lyr = QgsProcessingUtils.mapLayerFromString(merged_all_ua, context)
-        features_all = list(merged_lyr.getFeatures()) if merged_lyr else list()
-
-        features_all.sort(key=lambda f: (
-            int(f['abt_nr']) if f['abt_nr'] is not None else 999999,
-            -f.geometry().centroid().asPoint().y(),
-            f.geometry().centroid().asPoint().x()
-        ))
-
-        abt_counts = Counter(int(f['abt_nr']) for f in features_all if f['abt_nr'] is not None)
-        abt_running = Counter()
-
-        mem_named = QgsVectorLayer(f'MultiPolygon?crs={target_crs.authid()}', 'ua_named', 'memory')
-        mem_prov = mem_named.dataProvider()
-        mem_prov.addAttributes(merged_lyr.fields().toList())
-        mem_prov.addAttributes([QgsField('Unterabteilung', QVariant.String, len=20)])
-        mem_named.updateFields()
-
-        named_feats = list()
-        for feat in features_all:
-            if feat['abt_nr'] is None:
-                continue
-            a_nr = int(feat['abt_nr'])
-            sub_idx = abt_running[a_nr]
-            abt_running[a_nr] += 1
-
-            if abt_counts[a_nr] > 1:
-                ua_code = f'{a_nr}{self.index_to_letters(sub_idx)}'
+        manual_source=self.parameterAsSource(parameters,self.INPUT_MANUAL_UA,context)
+        manual_layer=prepared(self.INPUT_MANUAL_UA) if manual_source else None
+        if manual_layer is not None:
+            if 'Unterabteilung' not in manual_layer.fields().names():
+                raise QgsProcessingException('Korrigierte Unterabteilungen benötigen das Feld Unterabteilung.')
+            mfs,mix=feature_index(manual_layer)
+            manual_geoms=[f.geometry() for f in mfs.values()]
+            validate(manual_geoms,expected_all,'Manuell korrigierte Unterabteilungen')
+            if any(len(parts(g))!=1 for g in manual_geoms):
+                raise QgsProcessingException('Manuelle Unterabteilungen müssen jeweils zusammenhängend sein.')
+        fields=[QgsField('abt_nr',QVariant.Int),QgsField('GST',QVariant.String),
+                QgsField('Bestandesklasse',QVariant.String),QgsField('klasse',QVariant.Int),
+                QgsField('betriebsklasse',QVariant.String)]
+        if has_weg_ezg: fields += [QgsField(n,QVariant.String) for n in bring_fields[2:]]
+        fields += [QgsField('Unterabteilung',QVariant.String),QgsField('Bestandesanteile',QVariant.String),
+                   QgsField('Bestandes_Dominanz_pct',QVariant.Double),
+                   QgsField('Bloesse_Anteil_pct',QVariant.Double),
+                   QgsField('Bringungsanteile',QVariant.String),QgsField('Betriebsklassen_Anteile',QVariant.String),
+                   QgsField('Bringung_unbekannt_pct',QVariant.Double),QgsField('Mindestfl_Status',QVariant.String),
+                   QgsField('Breiten_Status',QVariant.String),QgsField('Kompaktheit',QVariant.Double),
+                   QgsField('Teilflaechen',QVariant.Int)]
+        if bring_metrics:fields += [QgsField(n,QVariant.Double) for n in bring_metrics]+[QgsField('Bringung_Kennzahlen_Bezug',QVariant.String)]
+        mem_named=QgsVectorLayer('MultiPolygon','ua_named','memory');mem_named.setCrs(target_crs)
+        mem_named.dataProvider().addAttributes(fields);mem_named.updateFields()
+        all_rows=[]; abt_counter=0; raw_count=0; small_count=0; narrow_count=0
+        manual_seen=set()
+        for gi,(gst,pg) in enumerate(parcels,1):
+            check_cancel(feedback)
+            feedback.pushInfo(f'Grundstück {gi}/{len(parcels)}: {gst} ({pg.area():.1f} m²)')
+            feedback.setProgress(10+65*(gi-1)/len(parcels))
+            records={}
+            pengine=prepared_engine(pg)
+            if manual_layer is not None:
+                for i in mix.intersects(pg.boundingBox()):
+                    f=mfs[i];g=f.geometry()
+                    if clipped(pg,g,pengine).area()<=EPS: continue
+                    if g.difference(pg).area()>CHECK or i in manual_seen:
+                        raise QgsProcessingException('Manuelle Unterabteilung überschreitet eine Grundstücksgrenze.')
+                    manual_seen.add(i);abt_counter+=1
+                    name=key(f,'Unterabteilung')
+                    if not name: raise QgsProcessingException('Manuelle Unterabteilung ohne Bezeichnung.')
+                    records[len(records)]={'g':g,'abt':abt_counter,'manual':name,'merged':1}
             else:
-                ua_code = f'{a_nr}'
+                stand_parts=[]
+                for i in stix.intersects(pg.boundingBox()):
+                    f=stfs[i]
+                    for g in parts(clipped(pg,f.geometry(),pengine)):
+                        stand_parts.append((g,key(f,'Bestandesklasse') or '0: Unbekannt'))
+                covered=union(g for g,_ in stand_parts)
+                if stand_parts and sum(g.area() for g,_ in stand_parts)-covered.area()>CHECK:
+                    raise QgsProcessingException(f'Überlappende Bestandesflächen bei GST {gst}.')
+                missing=pg.difference(covered) if stand_parts else pg
+                for g in parts(missing):
+                    stand_parts.append((g,'0: Unbekannt'))
+                    if g.area()>CHECK: feedback.pushWarning(f'GST {gst}: {g.area():.2f} m² ohne Bestandesdaten.')
+                # Dissolve same neighboring stand classes within this parcel; retain single parts.
+                by_class={}
+                for g,s in stand_parts: by_class.setdefault(s,[]).append(g)
+                stand_parts=[(g,s) for s,gs in sorted(by_class.items()) for g in parts(union(gs))]
+                validate([g for g,_ in stand_parts],pg,f'Bestand GST {gst}')
+                stand_parts.sort(key=lambda t:(-t[0].centroid().asPoint().y(),t[0].centroid().asPoint().x()))
+                for sg,stand in stand_parts:
+                    abt_counter+=1
+                    bs={}
+                    sengine=prepared_engine(sg)
+                    for i in brix.intersects(sg.boundingBox()):
+                        f=brfs[i];g=clipped(sg,f.geometry(),sengine)
+                        if g.area()<=EPS: continue
+                        k=tuple(key(f,n) for n in bring_fields)
+                        bs.setdefault(k,[]).append(g)
+                    bs={k:union(gs) for k,gs in bs.items()}
+                    cover=union(bs.values())
+                    if bs and sum(g.area() for g in bs.values())-cover.area()>CHECK:
+                        raise QgsProcessingException(f'Überlappende Bringungsflächen bei GST {gst}.')
+                    rest=sg.difference(cover) if bs else sg
+                    unknown=(None,)*len(bring_fields)
+                    if rest.area()>EPS: bs[unknown]=union([bs[unknown],rest]) if unknown in bs else rest
+                    for k,g in bs.items():
+                        for part in parts(g):
+                            records[len(records)]={'g':part,'stand':stand,'bring':k,'abt':abt_counter,
+                                                   'stand_area':sg.area(),'merged':1}
+                validate([r['g'] for r in records.values()],pg,f'Verschnitt GST {gst}')
+                raw_count+=len(records)
+                attach_trees(records,(ptfs[i] for i in ptix.intersects(pg.boundingBox())),feedback)
+                # First discard minor bringing divisions within the original stand.
+                if share_mode:
+                    records=merge_small(records,min_ua_m2,min_width,feedback,True,fraction)
+                # Then allow cross-stand merges within this single parcel if selected.
+                records=merge_small(records,min_ua_m2,min_width,feedback,preserve)
+                validate([r['g'] for r in records.values()],pg,f'Optimierung GST {gst}')
+                # In preserve mode smooth only within each original main compartment.
+                if preserve:
+                    by_abt={}
+                    for i,r in records.items(): by_abt.setdefault(r['abt'],{})[i]=r
+                    records={}
+                    for rs in by_abt.values():
+                        records.update(simplify(rs,union(r['g'] for r in rs.values()),target_crs,simplify_tol,self.run_alg,context,feedback))
+                else:
+                    records=simplify(records,pg,target_crs,simplify_tol,self.run_alg,context,feedback)
+                # Generalization may reduce an area below minimum; check again.
+                records=merge_small(records,min_ua_m2,min_width,feedback,preserve)
+            validate([r['g'] for r in records.values()],pg,f'Endkontrolle GST {gst}')
+            for r in records.values():
+                g=r['g'];area=g.area()
+                sa=area_shares(g,stfs,stix,['Bestandesklasse'])
+                ba=area_shares(g,brfs,brix,bring_fields)
+                dominant=max(sa,key=sa.get) if sa else (None,)
+                bd=max(ba,key=ba.get) if ba else (None,)*len(bring_fields)
+                cls=dominant[0] or '0: Unbekannt'
+                try: bklasse=int(bd[0]) if bd[0] is not None else 0
+                except (ValueError,TypeError): bklasse=0
+                bname=bd[1] or ('Hangklasse unbekannt' if has_weg_ezg and bd[2] else 'Keine Bringungsdaten' if bd[0] is None else 'Unbekannt')
+                areaok=area+EPS>=min_ua_m2
+                widthok=width_ok(g,min_width)
+                if not areaok: small_count+=1
+                if not widthok: narrow_count+=1
+                status='OK' if areaok else ('Manuell: unter Minimum' if manual_layer is not None else
+                     'Grundstück kleiner' if pg.area()+EPS<min_ua_m2 else
+                     'Bestandesgrenze erhalten' if preserve else 'Kein verschmelzbarer Kantennachbar')
+                bn=Counter()
+                for k,v in ba.items():
+                    label=(k[2] or k[1] or 'Unbekannt') if has_weg_ezg else (k[1] or 'Unbekannt')
+                    if has_weg_ezg and k[3]: label+=' – '+k[3]
+                    if 'Bringungs_ID' in bring_fields and k[bring_fields.index('Bringungs_ID')]:label=k[bring_fields.index('Bringungs_ID')]+' · '+label
+                    bn[(label,)]+=v
+                unknown_area=sum(v for k,v in ba.items() if k[0] in (None,'0') and (not has_weg_ezg or not k[2] or (len(k)>5 and k[5]=='Keine DGM-Daten')))
+                attrs=[r['abt'],gst,cls,bklasse,bname]+(list(bd[2:]) if has_weg_ezg else [])
+                attrs += [None,shares_text(sa,area),round(100*sa.get(dominant,0)/area,2),
+                          round(100*sum(v for k,v in sa.items() if str(k[0]).startswith('1:'))/area,2),
+                          shares_text(bn,area),shares_text(ba,area,1),round(100*unknown_area/area,2),
+                          status,'OK (Innenkern)' if widthok else 'Unter Mindestbreite',
+                          round(compactness(g),4),r.get('merged',1)]
+                if bring_metrics:
+                    # Approximate means from exact intersected source polygons.
+                    # Conditional travel means are weighted by modeled reachable area.
+                    import math
+                    sums={n:0. for n in bring_metrics};weights={n:0. for n in bring_metrics}
+                    eg=prepared_engine(g)
+                    conditional={'Distanz_mittel_m','Hoehendifferenz_m','Bergauf_pct','Bergab_pct','Hoehengleich_pct'}
+                    for idx in brix.intersects(g.boundingBox()):
+                        bf=brfs[idx];over=clipped(g,bf.geometry(),eg)
+                        if over.isEmpty():continue
+                        aa=over.area()
+                        if aa<=EPS:continue
+                        reach=num(bf,'Wegzuordnung_pct') if 'Wegzuordnung_pct' in bf.fields().names() else num(bf,'Weg_erreichbar_pct')
+                        for n in bring_metrics:
+                            try:v=float(val(bf,n))
+                            except (ValueError,TypeError):continue
+                            if not math.isfinite(v):continue
+                            wt=aa*(max(0.,min(100.,reach))/100.) if n in conditional and reach is not None else aa
+                            if wt>0:sums[n]+=v*wt;weights[n]+=wt
+                    attrs += [sums[n]/weights[n] if weights[n]>0 else None for n in bring_metrics]
+                    attrs += ['Flächengewichtet aus Bringungseinheiten']
+                r['_stand_share']=sa;r['_bring_share']=ba
+                all_rows.append((r,attrs))
+        if manual_layer is not None and len(manual_seen)!=len(mfs):
+            raise QgsProcessingException('Manuelle Unterabteilungen liegen teilweise außerhalb der Grundstücke.')
+        all_rows.sort(key=lambda t:(t[0]['abt'],-t[0]['g'].centroid().asPoint().y(),t[0]['g'].centroid().asPoint().x()))
+        counts=Counter(r['abt'] for r,_ in all_rows);running=Counter();seen_names=set();named=[]
+        name_idx=mem_named.fields().indexFromName('Unterabteilung')
+        # Compact numbering of surviving main compartments; manual IDs unchanged.
+        abt_numbers={a:j+1 for j,a in enumerate(sorted(counts))}
+        stand_rows=[];bring_rows=[]
+        stand_cols=['GST','Unterabteilung','Bestandesklasse','Flaeche_m2','Anteil_pct']
+        bring_cols=['GST','Unterabteilung']+bring_fields+['Flaeche_m2','Anteil_pct']
+        for r,attrs in all_rows:
+            abt=r['abt'];n=abt_numbers[abt]
+            code=r.get('manual') or (str(n)+self.index_to_letters(running[abt]) if counts[abt]>1 else str(n))
+            running[abt]+=1
+            if (attrs[1],code) in seen_names: raise QgsProcessingException('Doppelte Unterabteilungsnummer im Grundstück.')
+            seen_names.add((attrs[1],code));attrs[0]=n;attrs[name_idx]=code
+            f=QgsFeature(mem_named.fields());f.setGeometry(poly(r['g']));f.setAttributes(attrs);named.append(f)
+            for k,a in sorted(r['_stand_share'].items(),key=lambda x:-x[1]):
+                stand_rows.append(dict(zip(stand_cols,[attrs[1],code,k[0] or '0: Unbekannt',round(a,4),round(100*a/r['g'].area(),4)])))
+            for k,a in sorted(r['_bring_share'].items(),key=lambda x:-x[1]):
+                bring_rows.append(dict(zip(bring_cols,[attrs[1],code]+list(k)+[round(a,4),round(100*a/r['g'].area(),4)])))
+        mem_named.dataProvider().addFeatures(named);mem_named.updateExtents()
+        from .inventory_extensions import compartment_ids, DIAMETER_COLUMNS, profiles
+        prev_source=self.parameterAsSource(parameters,'INPUT_PREVIOUS_UA',context)
+        previous=prepared('INPUT_PREVIOUS_UA') if prev_source else manual_layer
+        compartment_ids(mem_named,previous,context,feedback,manual=not bool(prev_source))
+        comp_ids={(key(f,'GST'),key(f,'Unterabteilung')):key(f,'ua_id') for f in mem_named.getFeatures()}
+        for rows,cols in ((stand_rows,stand_cols),(bring_rows,bring_cols)):
+            cols.insert(2,'ua_id')
+            for row in rows:row['ua_id']=comp_ids[(row['GST'],row['Unterabteilung'])]
+        self.add_spatial_index(mem_named,context,feedback)
+        validate([f.geometry() for f in mem_named.getFeatures()],expected_all,'Gesamtergebnis')
+        feedback.pushInfo(f'Flächenbilanz: {expected_all.area():.2f} m²; {raw_count} Verschnittteile → {len(named)} Unterabteilungen.')
+        if small_count: feedback.pushWarning(f'{small_count} Unterabteilungen unter {min_ua_m2:g} m²: Ausnahme im Feld Mindestfl_Status dokumentiert.')
+        else: feedback.pushInfo('Mindestfläche: alle Unterabteilungen erfüllen den Grenzwert.')
+        if narrow_count: feedback.pushWarning(f'{narrow_count} Flächen ohne ausreichenden Innenkern: siehe Breiten_Status.')
 
-            attrs = feat.attributes() + [ua_code]
-            feat.setAttributes(attrs)
-            named_feats.append(feat)
-
-        mem_prov.addFeatures(named_feats)
-        mem_named.updateExtents()
-        self.add_spatial_index(mem_named, context, feedback)
-
-        # ---------------------------------------------------------------------
-        # 5.5 Baum-Kennzahlen (Stammzahl, Mittelhöhe, VFM, EFM) summieren & speichern
-        # ---------------------------------------------------------------------
-        feedback.pushInfo('4. Berechne Stammzahl, Mittelhöhe, VFM und EFM je Unterabteilung...')
-        tops_source = self.parameterAsSource(parameters, self.INPUT_TREETOPS, context)
-        tops_avail = [f.name() for f in tops_source.fields()] if tops_source else list()
-        has_efm = 'EFM' in tops_avail
-
-        tops_raw = self.run_alg('native:savefeatures', {
-            'INPUT': parameters[self.INPUT_TREETOPS],
-            'OUTPUT': 'TEMPORARY_OUTPUT'
-        }, context, feedback)
-
-        tops_rep = self.run_alg('native:reprojectlayer', {
-            'INPUT': tops_raw,
-            'TARGET_CRS': target_crs,
-            'OUTPUT': 'TEMPORARY_OUTPUT'
-        }, context, feedback)
-        self.add_spatial_index(tops_rep, context, feedback)
-
-        join_tree_fields = ['VFM', 'EFM', 'Baumhoehe'] if has_efm else ['VFM', 'Baumhoehe']
-
-        ua_stats = self.run_alg('native:joinbylocationsummary', {
-            'INPUT': mem_named,
-            'PREDICATE': list((0,)),
-            'JOIN': tops_rep,
-            'JOIN_FIELDS': join_tree_fields,
-            'SUMMARIES': list((0, 5, 6)),  # 0=count, 5=sum, 6=mean
-            'DISCARD_NONMATCHING': False,
-            'OUTPUT': 'TEMPORARY_OUTPUT'
-        }, context, feedback)
-
+        crown_source = self.parameterAsSource(parameters, self.INPUT_CROWNS, context)
+        crown_layer = None
+        if crown_source is not None:
+            crown_layer = self.run_alg('native:fixgeometries', {
+                'INPUT': calculation_input(self,parameters,self.INPUT_CROWNS,context,feedback,crown_source), 'METHOD': 1, 'OUTPUT': 'TEMPORARY_OUTPUT'
+            }, context, feedback)
+        else:
+            feedback.pushWarning('Kein Kronenlayer: Überschirmung und Kronenanteile bleiben leer.')
+        if 'baumart' not in tops_avail:
+            feedback.pushWarning('Einzelbäume ohne Baumart: Baumartenstatistik weist Nicht klassifiziert aus.')
+        if not has_efm:
+            feedback.pushWarning('Einzelbaumpunkte ohne EFM: keine erneute Schätzung, EFM bleibt leer.')
+        if not {'Baumhoehe','BHD','VFM'}.issubset(tops_avail):
+            raise QgsProcessingException('Baumpunkt-Layer benötigt Baumhoehe, BHD und VFM.')
+        # Compare run IDs if available in the original stand and point inputs.
+        stand_source = st_layer
+        tp = get_layer(tops_rep, context)
+        stand_runs = {r for f in stand_source.getFeatures() if (r:=key(f,'lauf_id')) is not None} if stand_source else set()
+        point_runs = {r for f in tp.getFeatures() if (r:=key(f,'lauf_id')) is not None}
+        if len(stand_runs)>1 or len(point_runs)>1 or (stand_runs and point_runs and stand_runs!=point_runs):
+            raise QgsProcessingException('Bestandesklassen und Baumpunkte stammen nicht aus demselben Bestandeslauf.')
+        diameter_rows=[]
+        ua_stats, species_rows = enrich_areas(mem_named, tops_rep, crown_layer, target_crs, context, feedback,
+                                              species_details=True,diameter_rows=diameter_rows)
+        # Exact point assignment between final units and the parcel reference.
+        ua_layer_stats=get_layer(ua_stats,context)
+        stats_features=list(ua_layer_stats.getFeatures())
+        ua_total=sum(f['VFM_count'] for f in stats_features)
+        engine=QgsGeometry.createGeometryEngine(expected_all.constGet());engine.prepareGeometry()
+        inside=[f for f in ptfs.values() if not f.geometry().isEmpty() and engine.intersects(f.geometry().constGet())]
+        if ua_total!=len(inside):
+            raise QgsProcessingException(f'Baumpunktbilanz fehlerhaft: {ua_total} von {len(inside)} Punkten innerhalb der AOI zugeordnet. GST-Werte und Eingabe-Layer prüfen.')
+        for name in ('VFM','EFM'):
+            expected=sum(num(f,name) or 0 for f in inside)
+            actual=sum(num(f,name+'_sum') or 0 for f in stats_features)
+            if abs(expected-actual)>max(1e-6,abs(expected)*1e-9):
+                raise QgsProcessingException(f'{name}-Bilanz fehlerhaft: {actual:.6f} statt {expected:.6f}.')
+        feedback.pushInfo(f'Baumpunkt- und Volumenbilanz: {ua_total} von {len(inside)} Punkten innerhalb der AOI, VFM/EFM unverändert.')
+        if len(inside)!=len(ptfs):
+            feedback.pushWarning(f'{len(ptfs)-len(inside)} Eingabebaumpunkte liegen außerhalb der AOI oder ohne Geometrie.')
         feedback.pushInfo('5. Erstelle Attributtabelle für das Forstoperat (GeoPackage & CSV)...')
         f1 = self.run_alg('native:fieldcalculator', {
             'INPUT': ua_stats,
@@ -707,14 +569,7 @@ class ForstUnterabteilungAnalyse(QgsProcessingAlgorithm):
             'OUTPUT': 'TEMPORARY_OUTPUT'
         }, context, feedback)
 
-        f3 = self.run_alg('native:fieldcalculator', {
-            'INPUT': f2,
-            'FIELD_NAME': 'Stammzahl_pro_ha',
-            'FIELD_TYPE': 1,
-            'FIELD_LENGTH': 10,
-            'FORMULA': 'CASE WHEN area($geometry) > 0 THEN round(coalesce("VFM_count", 0) / (area($geometry) / 10000.0), 0) ELSE 0 END',
-            'OUTPUT': 'TEMPORARY_OUTPUT'
-        }, context, feedback)
+        f3 = f2
 
         f4 = self.run_alg('native:fieldcalculator', {
             'INPUT': f3,
@@ -722,7 +577,7 @@ class ForstUnterabteilungAnalyse(QgsProcessingAlgorithm):
             'FIELD_TYPE': 0,
             'FIELD_LENGTH': 8,
             'FIELD_PRECISION': 1,
-            'FORMULA': 'round(coalesce("Baumhoehe_mean", 0) * 2.0, 0) / 2.0',
+            'FORMULA': 'round("Baumhoehe_mean" * 2.0, 0) / 2.0',
             'OUTPUT': 'TEMPORARY_OUTPUT'
         }, context, feedback)
 
@@ -732,7 +587,7 @@ class ForstUnterabteilungAnalyse(QgsProcessingAlgorithm):
             'FIELD_TYPE': 0,
             'FIELD_LENGTH': 12,
             'FIELD_PRECISION': 2,
-            'FORMULA': 'round(coalesce("VFM_sum", 0), 2)',
+            'FORMULA': 'round("VFM_sum", 2)',
             'OUTPUT': 'TEMPORARY_OUTPUT'
         }, context, feedback)
 
@@ -742,16 +597,12 @@ class ForstUnterabteilungAnalyse(QgsProcessingAlgorithm):
             'FIELD_TYPE': 0,
             'FIELD_LENGTH': 12,
             'FIELD_PRECISION': 1,
-            'FORMULA': 'CASE WHEN area($geometry) > 0 THEN round(coalesce("VFM_sum", 0) / (area($geometry) / 10000.0), 1) ELSE 0 END',
+            'FORMULA': 'CASE WHEN area($geometry) > 0 THEN round("VFM_sum" / (area($geometry) / 10000.0), 1) ELSE 0 END',
             'OUTPUT': 'TEMPORARY_OUTPUT'
         }, context, feedback)
 
-        efm_sum_expr = 'round(coalesce("EFM_sum", 0), 2)' if has_efm else 'round(coalesce("VFM_sum", 0) * 0.85, 2)'
-        efm_ha_expr = (
-            'CASE WHEN area($geometry) > 0 THEN round(coalesce("EFM_sum", 0) / (area($geometry) / 10000.0), 1) ELSE 0 END'
-            if has_efm else
-            'CASE WHEN area($geometry) > 0 THEN round((coalesce("VFM_sum", 0) * 0.85) / (area($geometry) / 10000.0), 1) ELSE 0 END'
-        )
+        efm_sum_expr = 'round("EFM_sum", 2)'
+        efm_ha_expr = 'CASE WHEN area($geometry) > 0 THEN round("EFM_sum" / (area($geometry) / 10000.0), 1) END'
 
         f7 = self.run_alg('native:fieldcalculator', {
             'INPUT': f6,
@@ -773,9 +624,21 @@ class ForstUnterabteilungAnalyse(QgsProcessingAlgorithm):
             'OUTPUT': 'TEMPORARY_OUTPUT'
         }, context, feedback)
 
-        final_fields = ['Unterabteilung', 'GST', 'Bestandesklasse', 'klasse', 'betriebsklasse']
+        f8=self.run_alg('native:fieldcalculator',{
+            'INPUT':f8,'FIELD_NAME':'Strukturhinweis','FIELD_TYPE':2,'FIELD_LENGTH':80,
+            'FORMULA':"CASE WHEN coalesce(\"Stammzahl\",0) < 3 THEN 'Zu wenig Baumpunkte' WHEN \"Hoehe_Std_m\" >= 5 THEN 'Heterogene Baumhöhen' ELSE 'Relativ homogene Baumhöhen' END",
+            'OUTPUT':'TEMPORARY_OUTPUT'},context,feedback)
+        f8=self.run_alg('native:fieldcalculator',{
+            'INPUT':f8,'FIELD_NAME':'Qualitaet','FIELD_TYPE':2,'FIELD_LENGTH':120,
+            'FORMULA':"CASE WHEN \"Bestandesklasse\" LIKE '1:%' AND coalesce(\"Stammzahl\",0)>0 THEN 'Blößenkandidat mit Baumpunkten prüfen' WHEN \"Mindestfl_Status\" <> 'OK' THEN 'Mindestfläche prüfen' WHEN \"Breiten_Status\" <> 'OK (Innenkern)' THEN 'Breite prüfen' WHEN \"Bringung_unbekannt_pct\" > 1 THEN 'Bringungsdaten unvollständig' WHEN \"Kompaktheit\" < 0.15 THEN 'Flächenform prüfen' ELSE 'OK' END",
+            'OUTPUT':'TEMPORARY_OUTPUT'},context,feedback)
+        final_fields = ['Unterabteilung', 'GST', 'ua_id','UA_ID_Status', 'Bestandesklasse', 'klasse', 'betriebsklasse']
         if has_weg_ezg:
-            final_fields.extend(['Bringungs_EZG', 'Bringungsname', 'Bringungskategorie'])
+            final_fields.extend(bring_fields[2:])
+        if bring_metrics:final_fields.extend(bring_metrics+['Bringung_Kennzahlen_Bezug'])
+        final_fields.extend(['Bestandesanteile','Bestandes_Dominanz_pct','Bloesse_Anteil_pct',
+            'Bringungsanteile','Betriebsklassen_Anteile','Bringung_unbekannt_pct','Mindestfl_Status',
+            'Breiten_Status','Kompaktheit','Teilflaechen','Strukturhinweis','Qualitaet'])
         final_fields.extend([
             'Flaeche_ha',
             'Stammzahl',
@@ -786,38 +649,118 @@ class ForstUnterabteilungAnalyse(QgsProcessingAlgorithm):
             'EFM_gesamt',
             'EFM_pro_ha'
         ])
+        final_fields.extend(name for name,_ in EXTRA_FIELDS if name not in final_fields)
+        run_id = next(iter(point_runs or stand_runs), None)
+        if run_id:
+            f8 = self.run_alg('native:fieldcalculator', {
+                'INPUT':f8,'FIELD_NAME':'lauf_id','FIELD_TYPE':2,'FIELD_LENGTH':36,
+                'FORMULA':QgsExpression.quotedString(run_id),'OUTPUT':'TEMPORARY_OUTPUT'
+            },context,feedback)
+            final_fields.append('lauf_id')
 
-        self.run_alg('native:retainfields', {
-            'INPUT': f8,
-            'FIELDS': final_fields,
-            'OUTPUT': ua_gpkg_path
-        }, context, feedback)
+        # Provenance travels with the inventoried data, including calibrated source.
+        from .forest_metrics import val
+        provenance_fields=('Aufnahmedatum','Datenquelle','nDOM_Pixel_m','Modellversion','Modellparameter','Kalibriermodell','basis_lauf_id')
+        provenance={}
+        if stand_source:
+            for n in provenance_fields:
+                if n in stand_source.fields().names():
+                    vals={val(f,n) for f in stand_source.getFeatures()}-{None,''}
+                    if len(vals)==1:provenance[n]=next(iter(vals))
+                    elif len(vals)>1:feedback.pushWarning(f'Mehrere Herkunftswerte bei {n}; nicht als einheitliche Angabe übernommen.')
+        for n,value in provenance.items():
+            f8=self.run_alg('native:fieldcalculator',{'INPUT':f8,'FIELD_NAME':n,'FIELD_TYPE':0 if n=='nDOM_Pixel_m' else 2,
+                'FIELD_LENGTH':0,'FORMULA':str(value) if n=='nDOM_Pixel_m' else QgsExpression.quotedString(str(value)),
+                'OUTPUT':'TEMPORARY_OUTPUT'},context,feedback)
+            final_fields.append(n)
+        ua_work=self.run_alg('native:retainfields', {
+            'INPUT':f8,'FIELDS':final_fields,'OUTPUT':'TEMPORARY_OUTPUT'
+        },context,feedback)
+        ua_layer_for_export=save_named_package(ua_gpkg_path,('Unterabteilungen',),
+            (get_layer(ua_work,context),),context,feedback)[0]
 
-        self.run_alg('native:savefeatures', {
-            'INPUT': ua_gpkg_path,
-            'OUTPUT': ua_csv_path,
-            'LAYER_OPTIONS': ['SEPARATOR=SEMICOLON', 'WRITE_BOM=YES']
+        # Long-format species table and a true Excel workbook with recalculated
+        # parcel-level statistics (not averages of per-hectare values).
+        write_csv(species_csv_path, SPECIES_COLUMNS, species_rows)
+        write_csv(stand_csv_path,stand_cols,stand_rows)
+        write_csv(bring_csv_path,bring_cols,bring_rows)
+        gst_group = self.run_alg('native:dissolve', {
+            'INPUT': mem_named, 'FIELD': ['GST'], 'OUTPUT': 'TEMPORARY_OUTPUT'
         }, context, feedback)
+        gst_stats, gst_species = enrich_areas(gst_group, tops_rep, crown_layer, target_crs, context, feedback,
+                                              species_details=True)
+        gst_stats=self.run_alg('native:fieldcalculator',{
+            'INPUT':gst_stats, 'FIELD_NAME':'Flaeche_ha','FIELD_TYPE':0,
+            'FORMULA':'area($geometry)/10000.0','OUTPUT':'TEMPORARY_OUTPUT'
+        },context,feedback)
+        gst_layer=get_layer(gst_stats,context)
+        from .presentation import compact_columns
+        ua_cols,ua_rows=table_rows(ua_layer_for_export)
+        ua_cols=compact_columns(ua_cols,'ua')
+        write_csv(ua_csv_path,ua_cols,ua_rows)
+        write_csv(self.get_safe_path(out_folder,'BHD_Klassen_je_Unterabteilung.csv'),DIAMETER_COLUMNS,diameter_rows)
+        profiles(self.get_safe_path(out_folder,'Bestandessteckbriefe.html'),ua_rows)
+        gst_cols,gst_rows=table_rows(gst_layer,['GST','Flaeche_ha','VFM_count','VFM_sum','EFM_sum','Baumhoehe_mean']+
+                                     [name for name,_ in EXTRA_FIELDS])
+        gst_cols=compact_columns(gst_cols,'stand')
+        method_rows=[
+            {'Kennzahl':'Mindestfläche','Definition':f'{min_ua_m2:g} m²; Ausnahmen im Feld Mindestfl_Status. Keine Zusammenführung über Grundstücksgrenzen.'},
+            {'Kennzahl':'Mindestbreite','Definition':f'{min_width:g} m Durchmesser eines Innenkerns; keine Garantie für jede Engstelle.'},
+            {'Kennzahl':'Bringungsanteile','Definition':'Flächenanteil der ursprünglichen Bringungseinheiten innerhalb der finalen Geometrie, inklusive unbekannter Fläche.'},
+            {'Kennzahl':'Bringungskennzahlen','Definition':'Wenn vorhanden, flächengewichtete Näherungswerte der verschnittenen Bringungseinheiten; Routenmittel nach erreichbarem Flächenanteil gewichtet. Keine erneute Rasterroutenberechnung und keine Eignungsfreigabe.'},
+            {'Kennzahl':'Bestandesanteile','Definition':'Flächenanteil der ursprünglichen Bestandesklassen; Hauptlabel ist flächenmäßig dominant.'},
+            {'Kennzahl':'Strukturhinweis','Definition':'Heuristik der Baumhöhen-Standardabweichung (5 m); kein Nachweis von Alter oder Schichtung.'},
+            {'Kennzahl':'Blöße','Definition':'nDOM-Kandidat; bei Baumpunkten prüfen, Jungwuchs und Kahlfläche können nicht sicher unterschieden werden.'},
+            {'Kennzahl':'Überschirmung (%)','Definition':'Vereinigte nDOM-Kronenprojektion / Polygonfläche x 100. Voronoi nur Kronendeckung.'},
+            {'Kennzahl':'Grundfläche','Definition':'Summe pi/4 x (BHD cm / 100)^2; je ha geteilt durch Polygonfläche in ha.'},
+            {'Kennzahl':'dg_cm','Definition':'Quadratischer Mittelwert der gültigen BHD.'},
+            {'Kennzahl':'h100','Definition':'Mittlere Höhe der ca. 100 dicksten erkannten Bäume je ha; mindestens ein Baum.'},
+            {'Kennzahl':'HD','Definition':'Arithmetisches Mittel von 100 x Baumhöhe (m) / BHD (cm).'},
+            {'Kennzahl':'Struktur','Definition':'Populations-Standardabweichung der Höhe; Variationskoeffizient des BHD.'},
+            {'Kennzahl':'Baumartenanteile','Definition':'Anteil an bekannten Summen der zugeordneten Punkte; unbekannte Baumarten separat. Kronenanteile aus vereinigten Zuschnitten je Art.'},
+            {'Kennzahl':'Fehlende Werte','Definition':'NULL = nicht verfügbar. Teilweise bekannte Vorratswerte werden summiert; Anzahl-Felder prüfen.'},
+            {'Kennzahl':'BHD-Klassen und Höhenschichten','Definition':'Absolute Klassen der erkannten Modellbäume (halboffene Grenzen); unbekannte BHD separat in BHD-Tabelle. Keine Aussage über verdeckte Verjüngung.'},
+            {'Kennzahl':'H/D-Schwellen','Definition':'Anteil gültiger Bäume mit H/D > 80 bzw. > 100. Deskriptive Prüfindikatoren, keine Stabilitäts- oder Gefährdungsklasse.'},
+            {'Kennzahl':'ua_id','Definition':'UUID je Unterabteilung; bei erneuter Auswertung mit vorherigem Layer nur eindeutige beiderseitige Überlappung >= 80 % innerhalb GST übernommen.'},
+            {'Kennzahl':'Datengrundlage','Definition':'Modellierte Wipfel/Kronen; keine Inventur oder rechtsverbindliche forstliche Bewertung.'},
+        ]
+        try:
+            write_xlsx(xlsx_path,[
+                ('Unterabteilungen',ua_cols,ua_rows),('Baumarten_UA',SPECIES_COLUMNS,species_rows),
+                ('Grundstuecke',gst_cols,gst_rows),('Baumarten_GST',SPECIES_COLUMNS,gst_species),
+                ('Bestandesanteile',stand_cols,stand_rows),('Bringungsanteile',bring_cols,bring_rows),
+                ('BHD_Klassen_UA',DIAMETER_COLUMNS,diameter_rows),
+                ('Methodik',['Kennzahl','Definition'],method_rows)])
+            feedback.pushInfo('Forstoperat (Excel): '+xlsx_path)
+        except Exception as e:
+            feedback.pushWarning(f'Excel-Ausgabe nicht erstellt ({e}); GeoPackage und CSV stehen zur Verfügung.')
 
         # ---------------------------------------------------------------------
         # 5.6 Ergebnis-Layer ins QGIS-Projekt laden & einfärben
         # ---------------------------------------------------------------------
-        ua_layer = QgsVectorLayer(ua_gpkg_path, '04_Forstliche_Unterabteilungen', 'ogr')
+        ua_layer=ua_layer_for_export
         ua_layer.setDisplayExpression(
             '"Unterabteilung" || \' (GST \' || COALESCE("GST", \'\') || \'): \' || '
             'COALESCE("Bestandesklasse", \'\') || \' | \' || COALESCE("Flaeche_ha", 0) || \' ha | \' || '
             'COALESCE("EFM_gesamt", 0) || \' EFM\''
         )
         self.apply_ua_style(ua_layer)
-        QgsProject.instance().addMapLayer(ua_layer)
-
-        return {self.OUTPUT_FOLDER: out_folder}
+        from .presentation import configure_table,save_default_style
+        configure_table(ua_layer)
+        if save_default_style(ua_layer,feedback):
+            del ua_layer,ua_layer_for_export
+            ua_layer=read_named_package(ua_gpkg_path,('Unterabteilungen',))[0]
+        add_permanent(ua_layer,context,feedback)
+        feedback.pushInfo('GeoPackage Unterabteilungen: '+ua_gpkg_path)
+        return {self.OUTPUT_FOLDER:out_folder,'OUTPUT_GPKG':ua_gpkg_path,
+                'OUTPUT_UNTERABTEILUNGEN':uri(ua_gpkg_path,'Unterabteilungen')}
 
     # =========================================================================
     # 6. KARTENDARSTELLUNG / STYLING & BESCHRIFTUNG
     # =========================================================================
     def apply_ua_style(self, layer):
         stufen = [
+            ('0: Unbekannt', '#a8a8a8'),
             ('1: Blöße / Kahlfläche (unbestockt)', '#ffffff'),
             ('2: Jungwuchs / Kultur (bis 2 m)', '#ffe600'),
             ('3: Dickung (2 - 10 m)', '#e31a1c'),
@@ -840,21 +783,6 @@ class ForstUnterabteilungAnalyse(QgsProcessingAlgorithm):
         renderer = QgsCategorizedSymbolRenderer('Bestandesklasse', categories)
         layer.setRenderer(renderer)
 
-        # Direkte Kartenbeschriftung (1a, 1b, 1c, 2, 3a, ...)
-        pal_settings = QgsPalLayerSettings()
-        pal_settings.fieldName = 'Unterabteilung'
-        pal_settings.enabled = True
-
-        text_format = QgsTextFormat()
-        text_format.setSize(10)
-        text_format.setColor(QColor('#111111'))
-
-        buffer_settings = QgsTextBufferSettings()
-        buffer_settings.setEnabled(True)
-        buffer_settings.setSize(1.2)
-        buffer_settings.setColor(QColor('#ffffff'))
-        text_format.setBuffer(buffer_settings)
-
-        pal_settings.setFormat(text_format)
-        layer.setLabeling(QgsVectorLayerSimpleLabeling(pal_settings))
-        layer.setLabelsEnabled(True)
+        # Same fast, interior-only Arial labeling as the other polygons.
+        from .presentation import polygon_labels
+        polygon_labels(layer,'"Unterabteilung"',9,stand=True)

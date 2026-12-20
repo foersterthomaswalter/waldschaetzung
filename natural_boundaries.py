@@ -234,10 +234,10 @@ def input_lines(layers,crs,context,extent,feedback):
 
 def line_parts(g):
     if g.isNull() or g.isEmpty():return []
-    if g.type()==QgsWkbTypes.LineGeometry and not g.isMultipart():return [g]
+    if g.type()==QgsWkbTypes.GeometryType.LineGeometry and not g.isMultipart():return [g]
     out=[]
     for p in g.asGeometryCollection():
-        if p.type()==QgsWkbTypes.LineGeometry:
+        if p.type()==QgsWkbTypes.GeometryType.LineGeometry:
             if p.isMultipart():out.extend(line_parts(p))
             elif p.length()>EPS:out.append(p)
     return out

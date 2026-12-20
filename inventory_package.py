@@ -97,8 +97,8 @@ def publish_inventory(layers,context,feedback):
     published=[]
     for fresh,kind in zip(layers,NAMES):
         wanted=source_key(fresh)
-        existing=next((l for l in project.mapLayers().values()
-                       if isinstance(l,QgsVectorLayer) and l.providerType()=='ogr' and source_key(l)==wanted),None)
+        existing=next((item_layer for item_layer in project.mapLayers().values()
+                       if isinstance(item_layer,QgsVectorLayer) and item_layer.providerType()=='ogr' and source_key(item_layer)==wanted),None)
         layer=existing if existing is not None else fresh
         layer.setName(kind)
         if existing is None:project.addMapLayer(layer,False)
@@ -125,35 +125,35 @@ def copy_inventory(source,folder,context,feedback,replace_project=False):
     project=context.project()
     active=[]
     if project and replace_project:
-        for l in project.mapLayers().values():
-            if isinstance(l,QgsVectorLayer) and l.providerType()=='ogr' and path_only(l.source())==oldpath:
-                name=next((n for n in NAMES if 'layername='+n in l.source().split('|')[1:]),None)
+        for item_layer in project.mapLayers().values():
+            if isinstance(item_layer,QgsVectorLayer) and item_layer.providerType()=='ogr' and path_only(item_layer.source())==oldpath:
+                name=next((n for n in NAMES if 'layername='+n in item_layer.source().split('|')[1:]),None)
                 if name:
-                    if l.isEditable() or l.subsetString():
+                    if item_layer.isEditable() or item_layer.subsetString():
                         raise QgsProcessingException('Bitte Bearbeitung beenden und Layerfilter entfernen, bevor das gesamte GeoPackage gespeichert wird.')
-                    active.append((l,name,l.source(),l.name()))
+                    active.append((item_layer,name,item_layer.source(),item_layer.name()))
     dest=path_for(permanent_folder(folder,context,feedback))
     new=save_package(dest,old,context,feedback)
-    for l,name in zip(new,NAMES):
-        verify_permanent(l,context)
-        style_inventory(l,name,feedback,persist=False)
-    for l in reversed(new):save_default_style(l,feedback)
-    del l,new
+    for item_layer,name in zip(new,NAMES):
+        verify_permanent(item_layer,context)
+        style_inventory(item_layer,name,feedback,persist=False)
+    for item_layer in reversed(new):save_default_style(item_layer,feedback)
+    del item_layer,new
     new=read_package(dest)
     if replace_project and project:
         changed=[]
         try:
             from qgis.core import QgsDataProvider
-            for l,name,original,oldname in active:
-                changed.append((l,original,oldname))
-                l.setDataSource(uri(dest,name),name,'ogr',QgsDataProvider.ProviderOptions(),True)
-                verify_permanent(l,context)
-                l.triggerRepaint()
+            for item_layer,name,original,oldname in active:
+                changed.append((item_layer,original,oldname))
+                item_layer.setDataSource(uri(dest,name),name,'ogr',QgsDataProvider.ProviderOptions(),True)
+                verify_permanent(item_layer,context)
+                item_layer.triggerRepaint()
         except Exception:
             # restore project links if repointing a loaded layer failed;
             # completed copy remains available on disk for manual loading.
-            for l,original,oldname in reversed(changed):
-                l.setDataSource(original,oldname,'ogr',QgsDataProvider.ProviderOptions(),True)
+            for item_layer,original,oldname in reversed(changed):
+                item_layer.setDataSource(original,oldname,'ogr',QgsDataProvider.ProviderOptions(),True)
             raise
         publish_inventory(new,context,feedback)
     return dest
@@ -170,7 +170,7 @@ def package_for(tops,crowns):
     if not os.path.isfile(p):return None
     try:
         layers=read_package(p)
-        if not all(set(n for n,_ in CLASS_FIELDS).issubset(l.fields().names()) for l in layers[:2]):return None
+        if not all(set(n for n,_ in CLASS_FIELDS).issubset(item_layer.fields().names()) for item_layer in layers[:2]):return None
         if not set(STAND_FIELDS+('Bestand_ID','lauf_id')).issubset(layers[2].fields().names()):return None
         return p
     except Exception:return None

@@ -7,7 +7,7 @@ from qgis.PyQt.QtCore import QTimer, Qt, pyqtSignal
 from qgis.PyQt.QtGui import QIcon, QColor
 from qgis.PyQt.QtWidgets import (QCheckBox, QGroupBox, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QComboBox, QListWidget, QDoubleSpinBox, QFileDialog, QMessageBox, QWidget)
-from qgis.core import QgsProject, QgsVectorLayer, QgsRasterLayer, QgsMapLayerProxyModel, QgsPointXY, QgsProcessingException
+from qgis.core import QgsProject, QgsVectorLayer, QgsRasterLayer, QgsMapLayerProxyModel, QgsPointXY, QgsProcessingException, QgsMessageLog, Qgis
 from qgis.gui import QgsMapLayerComboBox, QgsMapTool, QgsVertexMarker
 from processing.gui.AlgorithmDialog import AlgorithmDialog
 
@@ -78,14 +78,14 @@ class TrainingPointMapTool(QgsMapTool):
     finished=pyqtSignal()
 
     def canvasReleaseEvent(self,event):
-        if event.button()==Qt.RightButton:
+        if event.button()==Qt.MouseButton.RightButton:
             self.finished.emit()
-        elif event.button()==Qt.LeftButton:
+        elif event.button()==Qt.MouseButton.LeftButton:
             point=self.toMapCoordinates(event.pos())
             self.pointSelected.emit(point.x(),point.y())
 
     def keyPressEvent(self,event):
-        if event.key()==Qt.Key_Escape: self.finished.emit()
+        if event.key()==Qt.Key.Key_Escape: self.finished.emit()
         else: super().keyPressEvent(event)
 
 class BestandWorkflowDialog(AlgorithmDialog):
@@ -122,7 +122,7 @@ class BestandWorkflowDialog(AlgorithmDialog):
         note.setWordWrap(True);inner.addWidget(note)
         row=QHBoxLayout();row.addWidget(QLabel('RGB-Orthofoto:'))
         self.cb_uav=QgsMapLayerComboBox()
-        self.cb_uav.setFilters(QgsMapLayerProxyModel.RasterLayer)
+        self.cb_uav.setFilters(QgsMapLayerProxyModel.Filter.RasterLayer)
         self.cb_uav.setAllowEmptyLayer(True);self.cb_uav.setLayer(None)
         row.addWidget(self.cb_uav,1)
         self.btn_load_rgb=QPushButton('Bild laden …');self.btn_load_rgb.clicked.connect(self._load_rgb)
@@ -188,8 +188,10 @@ class BestandWorkflowDialog(AlgorithmDialog):
                         lyr=QgsRasterLayer(lyr.source(),lyr.name(),lyr.providerType())
                         if lyr.isValid():project.addMapLayer(lyr)
                     if lyr.isValid():self.cb_uav.setLayer(lyr)
-            except Exception:
-                pass
+            except Exception as exc:
+                QgsMessageLog.logMessage(
+                    'RGB-Orthofoto konnte nicht vorausgewählt werden: '+str(exc),
+                    'Waldschätzung', Qgis.MessageLevel.Warning)
         if parameters.get('SPECIES_TRAINING'):
             from .training_points import parse_training
             self.training_rows=parse_training(parameters['SPECIES_TRAINING']);self._update_list();self._redraw_markers()
@@ -273,11 +275,15 @@ class BestandWorkflowDialog(AlgorithmDialog):
         target=self.canvas.mapSettings().destinationCrs()
         for row in self.training_rows:
             try:point=transform_point(row,target,QgsProject.instance().transformContext())
-            except Exception:continue
+            except Exception as exc:
+                QgsMessageLog.logMessage(
+                    'Trainingspunkt konnte nicht dargestellt werden: '+str(exc),
+                    'Waldschätzung', Qgis.MessageLevel.Warning)
+                continue
             marker=QgsVertexMarker(self.canvas)
             marker.setCenter(point);marker.setColor(QColor('#ffffff'))
             marker.setFillColor(QColor(get_species_color(row['species'])))
-            marker.setIconType(QgsVertexMarker.ICON_CIRCLE);marker.setIconSize(10);marker.setPenWidth(2)
+            marker.setIconType(QgsVertexMarker.IconType.ICON_CIRCLE);marker.setIconSize(10);marker.setPenWidth(2)
             self._markers.append(marker)
 
     def _update_list(self):
@@ -309,7 +315,7 @@ class BestandWorkflowDialog(AlgorithmDialog):
     def _clear_points(self):
         if not self.training_rows:return
         if QMessageBox.question(self,'Trainingspunkte','Alle erfassten Trainingspunkte löschen?',
-                               QMessageBox.Yes | QMessageBox.No,QMessageBox.No)==QMessageBox.Yes:
+                               QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)==QMessageBox.StandardButton.Yes:
             self.training_rows=[];self._update_list();self._redraw_markers()
 
     def _load_training(self):
@@ -351,7 +357,11 @@ class BestandWorkflowDialog(AlgorithmDialog):
             if 'layername=Baumkataster' not in layer.source().split('|')[1:]:continue
             try:
                 read_package(path);candidates.append(path)
-            except Exception:continue
+            except Exception as exc:
+                QgsMessageLog.logMessage(
+                    'GeoPackage ist kein vollständiger Bestand und wird übersprungen: '+str(exc),
+                    'Waldschätzung', Qgis.MessageLevel.Info)
+                continue
         if candidates:
             candidates.sort(key=lambda p:(not is_temporary_path(p),p))
             chosen,ok=QInputDialog.getItem(self,'Bestand dauerhaft speichern','Vorhandenes Bestandes-GeoPackage:',candidates,0,False)
@@ -366,7 +376,7 @@ class BestandWorkflowDialog(AlgorithmDialog):
             QMessageBox.warning(self,'Zielordner','Bitte einen Ordner außerhalb des temporären Verzeichnisses wählen.');return
         if QMessageBox.question(self,'Bestand dauerhaft speichern',
               'Alle drei Layer als neues GeoPackage speichern und die zugehörigen Projektlayer auf die neue Datei umstellen? Die Originaldatei bleibt unverändert.',
-              QMessageBox.Yes | QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:return
+              QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)!=QMessageBox.StandardButton.Yes:return
         try:
             path=copy_inventory(chosen,folder,context,QgsProcessingFeedback(),replace_project=True)
             QMessageBox.information(self,'Gespeichert','Bestand dauerhaft gespeichert:\n'+path)

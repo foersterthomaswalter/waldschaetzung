@@ -17,15 +17,15 @@ def ensure_index(value,context,feedback):
     layer=QgsProcessingUtils.mapLayerFromString(value,context) if isinstance(value,str) else value
     if not isinstance(layer,QgsVectorLayer) or not layer.isValid() or not layer.isSpatial():
         return value
-    if layer.hasSpatialIndex()==QgsFeatureSource.SpatialIndexPresent:return value
+    if layer.hasSpatialIndex()==QgsFeatureSource.SpatialIndexPresence.SpatialIndexPresent:return value
     # The memory provider also supports creating its R-tree after insertion.
     try:
         ok=layer.dataProvider().createSpatialIndex()
     except Exception as e:
         raise QgsProcessingException(f'Räumlicher Index für {layer.name()} konnte nicht erstellt werden: {e}')
-    if not ok and layer.hasSpatialIndex()!=QgsFeatureSource.SpatialIndexPresent:
+    if not ok and layer.hasSpatialIndex()!=QgsFeatureSource.SpatialIndexPresence.SpatialIndexPresent:
         raise QgsProcessingException(f'Räumlicher Index für {layer.name()} konnte nicht erstellt werden.')
-    if layer.hasSpatialIndex()==QgsFeatureSource.SpatialIndexNotPresent:
+    if layer.hasSpatialIndex()==QgsFeatureSource.SpatialIndexPresence.SpatialIndexNotPresent:
         raise QgsProcessingException(f'Räumlicher Index für {layer.name()} ist nach Erstellung nicht verfügbar.')
     return value
 

@@ -64,7 +64,7 @@ class ForstUnterabteilungAnalyse(QgsProcessingAlgorithm):
         return QCoreApplication.translate('Processing', string)
 
     def flags(self):
-        return super().flags() | QgsProcessingAlgorithm.FlagNoThreading
+        return super().flags() | QgsProcessingAlgorithm.Flag.FlagNoThreading
 
     def createInstance(self):
         return ForstUnterabteilungAnalyse()
@@ -104,7 +104,7 @@ class ForstUnterabteilungAnalyse(QgsProcessingAlgorithm):
 
     def initAlgorithm(self, config=None):
         self.addOutput(QgsProcessingOutputFile('OUTPUT_GPKG','GeoPackage Unterabteilungen'))
-        self.addOutput(QgsProcessingOutputVectorLayer('OUTPUT_UNTERABTEILUNGEN','Unterabteilungen',QgsProcessing.TypeVectorPolygon))
+        self.addOutput(QgsProcessingOutputVectorLayer('OUTPUT_UNTERABTEILUNGEN','Unterabteilungen',QgsProcessing.SourceType.TypeVectorPolygon))
         # --- 3.1 Haupt-Eingaben (immer sichtbar) ---
         self.addParameter(QgsProcessingParameterFeatureSource(
             self.INPUT_GST,
@@ -150,7 +150,7 @@ class ForstUnterabteilungAnalyse(QgsProcessingAlgorithm):
         self.addParameter(QgsProcessingParameterFeatureSource(
             self.INPUT_MANUAL_UA, self.tr('8. Manuell korrigierte Unterabteilungen (optional: nur Kennzahlen neu berechnen)'),
             [QgsProcessing.SourceType.TypeVectorPolygon], optional=True))
-        self.addParameter(QgsProcessingParameterFeatureSource('INPUT_PREVIOUS_UA','Vorherige Unterabteilungen mit ua_id (optional: ID-Übernahme bei beiderseits ≥ 80 % Überlappung)',[QgsProcessing.TypeVectorPolygon],optional=True))
+        self.addParameter(QgsProcessingParameterFeatureSource('INPUT_PREVIOUS_UA','Vorherige Unterabteilungen mit ua_id (optional: ID-Übernahme bei beiderseits ≥ 80 % Überlappung)',[QgsProcessing.SourceType.TypeVectorPolygon],optional=True))
         self.addParameter(QgsProcessingParameterEnum(self.BRING_MODE,
             self.tr('9. Bringung berücksichtigen'),
             options=['Flächenanteile / kleine Bringungsteile zusammenführen','Bringung räumlich trennen (Mindestgröße kann Grenzen verändern)'],defaultValue=0))
@@ -255,7 +255,7 @@ class ForstUnterabteilungAnalyse(QgsProcessingAlgorithm):
         if not gst_source:
             raise QgsProcessingException('Bitte einen gültigen Grundstückslayer auswählen.')
         target_crs = gst_source.sourceCrs()
-        if target_crs.isGeographic() or target_crs.mapUnits() != QgsUnitTypes.DistanceMeters:
+        if target_crs.isGeographic() or target_crs.mapUnits() != QgsUnitTypes.DistanceUnit.DistanceMeters:
             raise QgsProcessingException('Der Grundstückslayer muss ein projiziertes CRS mit Metern besitzen.')
 
         # 5.2 Prepare the original inputs, then work on each individual parcel.

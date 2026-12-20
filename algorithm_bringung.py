@@ -21,7 +21,7 @@ class ForstHangneigungAnalyse(QgsProcessingAlgorithm):
     INPUT_ROADS='INPUT_ROADS'
     GST_FIELD='GST_FIELD'
     OUTPUT_FOLDER='OUTPUT_FOLDER'
-    def flags(self):return super().flags()|QgsProcessingAlgorithm.FlagNoThreading
+    def flags(self):return super().flags()|QgsProcessingAlgorithm.Flag.FlagNoThreading
     def createInstance(self):return ForstHangneigungAnalyse()
     def name(self):return 'forsthangneigunganalyse'
     def displayName(self):return '2 · Bringung: Bringungsgrenzen'
@@ -45,7 +45,7 @@ class ForstHangneigungAnalyse(QgsProcessingAlgorithm):
         self.addParameter(p)
     def initAlgorithm(self,config=None):
         self.addOutput(QgsProcessingOutputFile('OUTPUT_GPKG','GeoPackage Bringung'))
-        self.addOutput(QgsProcessingOutputVectorLayer('OUTPUT_BRINGUNG','Bringung',QgsProcessing.TypeVectorPolygon))
+        self.addOutput(QgsProcessingOutputVectorLayer('OUTPUT_BRINGUNG','Bringung',QgsProcessing.SourceType.TypeVectorPolygon))
         self.addParameter(QgsProcessingParameterFeatureSource(self.INPUT_AOI,'Untersuchungsgebiet / Grundstücke',[QgsProcessing.SourceType.TypeVectorPolygon]))
         gst=QgsProcessingParameterField(self.GST_FIELD,'Attributwert Untersuchungsgebiet / Grundstück',parentLayerParameterName=self.INPUT_AOI,type=QgsProcessingParameterField.DataType.Any,optional=True)
         self.addParameter(gst)
@@ -132,8 +132,8 @@ class ForstHangneigungAnalyse(QgsProcessingAlgorithm):
                 g=g.intersection(mask)
                 if g.isEmpty():continue
                 # Ignore point-only intersections, and extract line members.
-                for part in g.asGeometryCollection() if g.isMultipart() or g.type()!=QgsWkbTypes.LineGeometry else [g]:
-                    if part.type()!=QgsWkbTypes.LineGeometry or part.length()<=0:continue
+                for part in g.asGeometryCollection() if g.isMultipart() or g.type()!=QgsWkbTypes.GeometryType.LineGeometry else [g]:
+                    if part.type()!=QgsWkbTypes.GeometryType.LineGeometry or part.length()<=0:continue
                     name=value(f,namecol);category=value(f,catcol) or layer.name()
                     if name:grouped.setdefault((layer.id(),name,category),[]).append(part)
                     else:unnamed.append((layer.id(),category,part))
@@ -179,7 +179,7 @@ class ForstHangneigungAnalyse(QgsProcessingAlgorithm):
         dgm=self.parameterAsRasterLayer(parameters,self.INPUT_DGM,context)
         if not dgm or not dgm.isValid():raise QgsProcessingException('Bitte ein gültiges DGM auswählen.')
         crs=dgm.crs()
-        if not crs.isValid() or crs.isGeographic() or crs.mapUnits()!=QgsUnitTypes.DistanceMeters:
+        if not crs.isValid() or crs.isGeographic() or crs.mapUnits()!=QgsUnitTypes.DistanceUnit.DistanceMeters:
             raise QgsProcessingException('Das DGM benötigt ein projiziertes Koordinatensystem in Metern.')
         minimum=self.parameterAsDouble(parameters,'MIN_HANG_M2',context)
         tolerance=self.parameterAsDouble(parameters,'GENERALISIERUNG',context)

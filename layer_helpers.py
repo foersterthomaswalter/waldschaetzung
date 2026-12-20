@@ -2,8 +2,8 @@
 from qgis.core import QgsProcessingException,QgsVectorLayer,QgsFeature,QgsWkbTypes
 
 def memory(name,wkb,crs,fields):
-    l=QgsVectorLayer(QgsWkbTypes.displayString(wkb),name,'memory');l.setCrs(crs)
-    l.dataProvider().addAttributes(list(fields));l.updateFields();return l
+    memory_layer=QgsVectorLayer(QgsWkbTypes.displayString(wkb),name,'memory');memory_layer.setCrs(crs)
+    memory_layer.dataProvider().addAttributes(list(fields));memory_layer.updateFields();return memory_layer
 
 def add(layer,rows):
     fs=[]

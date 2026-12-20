@@ -71,11 +71,11 @@ def poly(geometry):
         return QgsGeometry()
     if not g.isGeosValid():
         g=g.makeValid()
-    if g.type()==QgsWkbTypes.PolygonGeometry:
+    if g.type()==QgsWkbTypes.GeometryType.PolygonGeometry:
         g.convertToMultiType()
         return g
     if g.isMultipart():
-        pieces=[p for p in g.asGeometryCollection() if p.type()==QgsWkbTypes.PolygonGeometry]
+        pieces=[p for p in g.asGeometryCollection() if p.type()==QgsWkbTypes.GeometryType.PolygonGeometry]
         if pieces:
             g=QgsGeometry.collectGeometry(pieces); g.convertToMultiType(); return g
     return QgsGeometry()
@@ -284,8 +284,9 @@ def write_xlsx(path, sheets):
     sheets=[(n,ordered_columns(c),r) for n,c,r in sheets]
     import zipfile
     import re
-    from xml.sax.saxutils import escape, quoteattr
-    from xml.etree import ElementTree as ET
+    import tempfile
+    from html import escape
+    from qgis.PyQt.QtCore import QByteArray, QXmlStreamReader
     NS='http://schemas.openxmlformats.org/spreadsheetml/2006/main'
     REL='http://schemas.openxmlformats.org/officeDocument/2006/relationships'
     PKG='http://schemas.openxmlformats.org/package/2006/relationships'
@@ -296,7 +297,23 @@ def write_xlsx(path, sheets):
             n,rem=divmod(n-1,26); result=chr(65+rem)+result
         return result
     def clean(s):
-        return re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f]', '', str(s))[:32767]
+        # XML 1.0 excludes these code points. Preserve legitimate text.
+        return re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]', '', str(s))[:32767]
+    def quoteattr(value):
+        # XML attribute value: quote and preserve XML whitespace normalization.
+        return '"' + escape(clean(value), quote=True).replace('\t','&#9;').replace('\n','&#10;').replace('\r','&#13;') + '"'
+    def validate_generated_xml(data, member):
+        # Only the XML written by this exporter is accepted. No DTD or entity
+        # declarations, no resolver, no external XML or network input.
+        if not data.startswith(b'<?xml version="1.0" encoding="UTF-8"') or b'<!DOCTYPE' in data or b'<!ENTITY' in data:
+            raise RuntimeError('Unsichere oder unerwartete XML-Struktur: '+member)
+        reader=QXmlStreamReader(QByteArray(data))
+        while not reader.atEnd():
+            reader.readNext()
+            if reader.isDTD() or reader.isEntityReference():
+                raise RuntimeError('DTD oder nicht aufgelöste Entität in Excel-XML: '+member)
+        if reader.hasError():
+            raise RuntimeError('Ungültige Excel-XML-Struktur: '+member+' – '+reader.errorString())
     def cell(address,value,header=False,column=None):
         if value is None: return ''
         if isinstance(value,bool): return f'<c r="{address}" t="b"><v>{int(value)}</v></c>'
@@ -305,7 +322,8 @@ def write_xlsx(path, sheets):
             return f'<c r="{address}"{style}><v>{value}</v></c>'
         st=' s="1"' if header else ''
         return f'<c r="{address}" t="inlineStr"{st}><is><t xml:space="preserve">{escape(clean(value))}</t></is></c>'
-    temp=path+'.tmp.xlsx'
+    fd,temp=tempfile.mkstemp(prefix='.waldschaetzung_',suffix='.xlsx',dir=os.path.dirname(os.path.abspath(path)))
+    os.close(fd)
     try:
         with zipfile.ZipFile(temp,'w',compression=zipfile.ZIP_DEFLATED) as z:
             decl='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
@@ -340,7 +358,7 @@ def write_xlsx(path, sheets):
         with zipfile.ZipFile(temp) as check:
             if check.testzip() is not None: raise RuntimeError('Beschädigte Excel-ZIP-Struktur.')
             for member in check.namelist():
-                if member.endswith(('.xml','.rels')): ET.fromstring(check.read(member))
+                if member.endswith(('.xml','.rels')): validate_generated_xml(check.read(member),member)
         os.replace(temp,path)
     finally:
         if os.path.exists(temp): os.remove(temp)

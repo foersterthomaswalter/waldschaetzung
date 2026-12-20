@@ -165,7 +165,7 @@ class ForstAnalysePlugin:
             if QMessageBox.question(self.iface.mainWindow(),'Baumartensegmentierung',
                     'Die bisherige Segmentierung schließen und den neuen Bestandeslauf öffnen? '
                     'Nicht gespeicherte Trainingsauswahlen gehen dabei verloren.',
-                    QMessageBox.Yes | QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)!=QMessageBox.StandardButton.Yes:
                 return False
             dlg.close()
             if self._alive(dlg): dlg.deleteLater()
@@ -184,7 +184,7 @@ class ForstAnalysePlugin:
         self._active_alg,self._active_dlg,self._dialog_token=alg,dlg,token
         self._return_bestand=return_to
         dlg.btn_back.setVisible(return_to is not None)
-        dlg.setAttribute(Qt.WA_DeleteOnClose,True)
+        dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose,True)
         dlg.destroyed.connect(lambda *args,t=token:self._clear_dialog(t))
         dlg.show()
         return True
@@ -214,7 +214,7 @@ class ForstAnalysePlugin:
             dlg=BestandWorkflowDialog(alg,parent=self.iface.mainWindow(),opener=self.open_species,iface=self.iface)
             token=object()
             self._bestand_alg,self._bestand_dlg,self._bestand_token=alg,dlg,token
-            dlg.setAttribute(Qt.WA_DeleteOnClose,True)
+            dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose,True)
             dlg.destroyed.connect(lambda *args,t=token:self._clear_bestand(t))
             dlg.show()
             return

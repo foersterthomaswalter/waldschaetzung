@@ -396,7 +396,7 @@ def apply_height_style(layer,is_point):
     for low,high,label,color in HEIGHT_CLASSES:
         if is_point:
             symbol=QgsMarkerSymbol.createSimple({'name':'circle','color':color,'outline_color':'#24302a','outline_width':'0.22'})
-            symbol.symbolLayer(0).setDataDefinedProperty(QgsSymbolLayer.PropertyName,QgsProperty.fromExpression(shape_expr))
+            symbol.symbolLayer(0).setDataDefinedProperty(QgsSymbolLayer.Property.PropertyName,QgsProperty.fromExpression(shape_expr))
             if idx!=-1:symbol.setDataDefinedSize(QgsProperty.fromExpression(size_expr))
         else:
             symbol=QgsSymbol.defaultSymbol(geom_type)

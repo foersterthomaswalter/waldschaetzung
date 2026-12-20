@@ -46,9 +46,9 @@ def calculation_input(algorithm, parameters, name, context, feedback, source=Non
     count=0
     batch=[]
     def insert(features):
-        if features and not provider.addFeatures(features,QgsFeatureSink.FastInsert)[0]:
+        if features and not provider.addFeatures(features,QgsFeatureSink.Flag.FastInsert)[0]:
             raise QgsProcessingException('Objekte konnten nicht in die temporäre Arbeitskopie übernommen werden.')
-    for f in source.getFeatures(QgsFeatureRequest(),QgsProcessingFeatureSource.FlagSkipGeometryValidityChecks):
+    for f in source.getFeatures(QgsFeatureRequest(),QgsProcessingFeatureSource.Flag.FlagSkipGeometryValidityChecks):
         if count%2048==0 and feedback.isCanceled():
             raise QgsProcessingException('Berechnung abgebrochen.')
         nf=QgsFeature(layer.fields())

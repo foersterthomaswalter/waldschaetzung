@@ -103,7 +103,7 @@ class ForstTreeTopsVoronoi(QgsProcessingAlgorithm):
         return QCoreApplication.translate('Processing', string)
 
     def flags(self):
-        return super().flags() | QgsProcessingAlgorithm.FlagNoThreading
+        return super().flags() | QgsProcessingAlgorithm.Flag.FlagNoThreading
 
     def createInstance(self):
         return ForstTreeTopsVoronoi()
@@ -150,9 +150,9 @@ class ForstTreeTopsVoronoi(QgsProcessingAlgorithm):
         self.addParameter(param)
 
     def initAlgorithm(self, config=None):
-        self.addOutput(QgsProcessingOutputVectorLayer('OUTPUT_TREETOPS', 'Baumkataster', QgsProcessing.TypeVectorPoint))
-        self.addOutput(QgsProcessingOutputVectorLayer('OUTPUT_CROWNS', 'Baumkronen', QgsProcessing.TypeVectorPolygon))
-        self.addOutput(QgsProcessingOutputVectorLayer('OUTPUT_STANDS', 'Bestandesklassen', QgsProcessing.TypeVectorPolygon))
+        self.addOutput(QgsProcessingOutputVectorLayer('OUTPUT_TREETOPS', 'Baumkataster', QgsProcessing.SourceType.TypeVectorPoint))
+        self.addOutput(QgsProcessingOutputVectorLayer('OUTPUT_CROWNS', 'Baumkronen', QgsProcessing.SourceType.TypeVectorPolygon))
+        self.addOutput(QgsProcessingOutputVectorLayer('OUTPUT_STANDS', 'Bestandesklassen', QgsProcessing.SourceType.TypeVectorPolygon))
         self.addOutput(QgsProcessingOutputFile('OUTPUT_GPKG','GeoPackage Waldschätzung'))
         self.addOutput(QgsProcessingOutputString('SEGMENTATION_STATUS','Status Baumartensegmentierung'))
         # Custom dialog controls these optional inputs; programmatic use remains possible.
@@ -377,12 +377,12 @@ class ForstTreeTopsVoronoi(QgsProcessingAlgorithm):
             return QgsGeometry()
         if not geometry.isGeosValid():
             geometry = geometry.makeValid()
-        if geometry.type() == QgsWkbTypes.PolygonGeometry:
+        if geometry.type() == QgsWkbTypes.GeometryType.PolygonGeometry:
             geometry.convertToMultiType()
             return geometry
         if geometry.isMultipart():
             parts = [g for g in geometry.asGeometryCollection()
-                     if g.type() == QgsWkbTypes.PolygonGeometry and not g.isEmpty()]
+                     if g.type() == QgsWkbTypes.GeometryType.PolygonGeometry and not g.isEmpty()]
             if parts:
                 result = QgsGeometry.collectGeometry(parts)
                 result.convertToMultiType()
@@ -586,7 +586,7 @@ class ForstTreeTopsVoronoi(QgsProcessingAlgorithm):
         ndom_layer = self.parameterAsRasterLayer(parameters, self.INPUT_NDOM, context)
         if not ndom_layer or not ndom_layer.isValid():
             raise QgsProcessingException('Bitte ein gültiges Normalhöhenmodell auswählen.')
-        if ndom_layer.crs().isGeographic() or ndom_layer.crs().mapUnits() != QgsUnitTypes.DistanceMeters:
+        if ndom_layer.crs().isGeographic() or ndom_layer.crs().mapUnits() != QgsUnitTypes.DistanceUnit.DistanceMeters:
             raise QgsProcessingException('Das nDOM muss in einem projizierten CRS mit Metern vorliegen (z. B. EPSG:25832 oder EPSG:31254).')
         species_enabled=self.parameterAsBool(parameters,self.SPECIES_ENABLED,context)
         species_rgb=None;training_rows=[]
@@ -596,7 +596,7 @@ class ForstTreeTopsVoronoi(QgsProcessingAlgorithm):
             species_rgb=self.parameterAsRasterLayer(parameters,self.SPECIES_RGB,context)
             if not species_rgb or not species_rgb.isValid() or species_rgb.bandCount()<3:
                 raise QgsProcessingException('Für Baumarten bitte ein gültiges RGB-Orthofoto mit mindestens drei Bändern wählen.')
-            if species_rgb.crs().isGeographic() or species_rgb.crs().mapUnits()!=QgsUnitTypes.DistanceMeters:
+            if species_rgb.crs().isGeographic() or species_rgb.crs().mapUnits()!=QgsUnitTypes.DistanceUnit.DistanceMeters:
                 raise QgsProcessingException('Das RGB-Orthofoto benötigt ein projiziertes CRS mit Metern.')
             training_rows=parse_training(self.parameterAsString(parameters,self.SPECIES_TRAINING,context))
             if len({r['species'].casefold() for r in training_rows})<2:
@@ -1344,11 +1344,11 @@ class ForstTreeTopsVoronoi(QgsProcessingAlgorithm):
             ('7: Plenterartig / Ungleichaltrig', '#756bb1')
         ]
         categories = list()
-        for label, color_hex in stufen:
+        for class_label, color_hex in stufen:
             symbol = QgsSymbol.defaultSymbol(QgsWkbTypes.GeometryType.PolygonGeometry)
             symbol.setColor(QColor(color_hex))
             symbol.setOpacity(0.70)
-            categories.append(QgsRendererCategory(label, symbol, label))
+            categories.append(QgsRendererCategory(class_label, symbol, class_label))
 
         renderer = QgsCategorizedSymbolRenderer('Bestandesklasse', categories)
         layer.setRenderer(renderer)
@@ -1381,7 +1381,7 @@ class ForstTreeTopsVoronoi(QgsProcessingAlgorithm):
         ranges = list()
         geom_type = QgsWkbTypes.GeometryType.PointGeometry if is_point else QgsWkbTypes.GeometryType.PolygonGeometry
 
-        for low, high, label, color_hex in classes:
+        for low, high, range_label, color_hex in classes:
             symbol = QgsSymbol.defaultSymbol(geom_type)
             symbol.setColor(QColor(color_hex))
 
@@ -1393,7 +1393,7 @@ class ForstTreeTopsVoronoi(QgsProcessingAlgorithm):
             else:
                 symbol.setOpacity(0.50)
 
-            ranges.append(QgsRendererRange(low, high, symbol, label))
+            ranges.append(QgsRendererRange(low, high, symbol, range_label))
 
         renderer = QgsGraduatedSymbolRenderer('Baumhoehe', ranges)
 

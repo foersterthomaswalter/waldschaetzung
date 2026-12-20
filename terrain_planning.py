@@ -137,14 +137,14 @@ def raster_feature_ids(features,shape,gt,wkt):
     ds=mem_raster(np.zeros(shape,dtype=np.int32),gt,wkt)
     v=ogr.GetDriverByName('Memory').CreateDataSource('')
     sr=osr.SpatialReference();sr.ImportFromWkt(wkt)
-    l=v.CreateLayer('area',srs=sr,geom_type=ogr.wkbMultiPolygon)
-    l.CreateField(ogr.FieldDefn('cell_id',ogr.OFTInteger))
+    ogr_layer=v.CreateLayer('area',srs=sr,geom_type=ogr.wkbMultiPolygon)
+    ogr_layer.CreateField(ogr.FieldDefn('cell_id',ogr.OFTInteger))
     for j,f in enumerate(features,1):
         g=ogr.CreateGeometryFromWkb(bytes(f.geometry().asWkb()))
         if g is None:continue
-        of=ogr.Feature(l.GetLayerDefn());of.SetField('cell_id',j);of.SetGeometry(g)
-        if l.CreateFeature(of)!=0:raise QgsProcessingException('Rasterzuordnung der Bringungsflächen fehlgeschlagen.')
-    if gdal.RasterizeLayer(ds,[1],l,options=['ATTRIBUTE=cell_id'])!=0:raise QgsProcessingException('Rasterzuordnung fehlgeschlagen.')
+        of=ogr.Feature(ogr_layer.GetLayerDefn());of.SetField('cell_id',j);of.SetGeometry(g)
+        if ogr_layer.CreateFeature(of)!=0:raise QgsProcessingException('Rasterzuordnung der Bringungsflächen fehlgeschlagen.')
+    if gdal.RasterizeLayer(ds,[1],ogr_layer,options=['ATTRIBUTE=cell_id'])!=0:raise QgsProcessingException('Rasterzuordnung fehlgeschlagen.')
     return ds.ReadAsArray()
 
 ROUTE_FIELDS=['Modellzellen','Weg_erreichbar_pct','Wegzuordnung_pct','Distanz_mittel_m','Distanz_P90_m','Distanz_max_m',
@@ -193,7 +193,8 @@ def add_grid_stats(layer,classes,zones,slope,route,terrain,procedures,gt,wkt,lim
     count=np.bincount(ids[cells],minlength=len(fs)+1)
     offsets=np.cumsum(count)
     # flat views, for moderate memory and grouping proportional to cells only
-    flat=lambda a:a.ravel()
+    def flat(array):
+        return array.ravel()
     changes={}
     has_seeds=bool(np.any(route['seeds']>0))
     for i,f in enumerate(fs,1):

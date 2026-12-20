@@ -338,7 +338,7 @@ def style_layer(layer,labels,limit,feedback):
     # One polygon layer is sufficient even over a dark orthophoto.
     def planning_symbol(color,opacity=.55):
         fill=QColor(color);fill.setAlphaF(opacity)
-        s=QgsFillSymbol.createSimple({'color':fill.name(QColor.HexArgb),'outline_color':'#40534c','outline_width':'0.30','joinstyle':'round'})
+        s=QgsFillSymbol.createSimple({'color':fill.name(QColor.NameFormat.HexArgb),'outline_color':'#40534c','outline_width':'0.30','joinstyle':'round'})
         s.symbolLayer(0).setColor(fill)
         s.appendSymbolLayer(QgsSimpleFillSymbolLayer.create({'style':'no','outline_color':'#f1efe6','outline_width':'0.10','joinstyle':'round'}))
         return s
@@ -385,9 +385,9 @@ def publish(layer,context,feedback):
     root=project.layerTreeRoot()
     names={'Bringungsgrenzen','Bringungsflächen','Bringungseinheiten','Hangneigungsklassen','Wege-Einzugsgebiete','Wegenetzanalyse','Wegkandidaten','Wegsuchbereiche','Lagerplatzkandidaten'}
     def older(n):
-        l=n.layer()
-        if not l or l.providerType()!='ogr':return False
-        src=l.source();table=src.split('|layername=',1)[-1].split('|',1)[0] if '|layername=' in src else ''
+        previous_layer=n.layer()
+        if not previous_layer or previous_layer.providerType()!='ogr':return False
+        src=previous_layer.source();table=src.split('|layername=',1)[-1].split('|',1)[0] if '|layername=' in src else ''
         return table in names and re.fullmatch(r'Bringung(?:_\d+)?\.gpkg',os.path.basename(path_only(src)),re.I) is not None
     roots=[n for n in root.findLayers() if older(n) and n.parent()==root]
     groups=[g for g in root.children() if hasattr(g,'findGroups') and g.customProperty('waldschaetzung/bringung',False)]

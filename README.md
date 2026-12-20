@@ -5,6 +5,8 @@ German-language interface; QGIS 3.40–3.99. Distributed with the included GNU G
 
 ## Release 2.3.6
 
+Security and code-quality maintenance: safe Excel XML generation/validation, explicit diagnostic logging, descriptive variable names and scoped Qt/QGIS enum names. QGIS 4 support is not declared. No change to calculation logic or output field schemas.
+
 Cleaned distribution: only the three active tools and their shared support modules. Optional species classification is part of Bestand. No change to calculation logic or output field schemas.
 
 ## Quick start (English)

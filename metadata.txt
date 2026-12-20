@@ -8,9 +8,15 @@ author=Thomas Walter
 email=thomas.walter@vorarlberg.at
 about=Digital forest management in QGIS: (1) Forest inventory, tree species, DBH, VFM/EFM and stand classes; (2) Harvesting boundaries modeled from terrain ridges, valleys, optional mapped natural boundaries and barrier-aware catchments of existing roads; one polygon output in GeoPackage; (3) Forest subcompartments with minimum area, width and inventory statistics. / Waldschätzung mit Baumkataster, Baumkronen, Bestandesklassen, Bringungsflächen mit automatisch ermittelten Geländerücken und Gräben aus Geländeformen, bestehenden Wegen und natürlichen Grenzen sowie forstlichen Unterabteilungen. Requires the QGIS Python environment with GDAL, NumPy and SciPy; scikit-learn is optional for Random Forest classification. German user interface. Results are model estimates, not verified forest inventory or operational safety approvals.
 changelog=2.3.6
+  - Excel-Export: XML-sichere Maskierung und Prüfung der selbst erzeugten XML-Dateien ohne zusätzliche Python-Abhängigkeiten
+  - Fehler bei RGB-Vorauswahl, Trainingspunktdarstellung und GeoPackage-Prüfung werden protokolliert
+  - Codequalität: eindeutige Variablennamen, keine Überschattung des scipy-Imports und benannte Hilfsfunktion
+  - Qt/QGIS-Enums auf explizit qualifizierte Schreibweisen umgestellt; QGIS 3 weiterhin unterstützt
+  - Rechenmethoden, Ergebnisfelder und die drei Werkzeuge bleiben unverändert
   - Bereinigtes Plugin-Paket mit Bestand, Bringung und Unterabteilung
-  - Baumartensegmentierung im Bestandestool
-  - Einheitliche Attributanzeige, dauerhafte GeoPackage-Ausgaben
+  - Baumartensegmentierung bleibt als interner Bestandteil des Bestandstools erhalten
+  - Deaktivierte Werkzeuge und unbenutzte Dateien entfernt
+  - Einheitliche Attributanzeige, dauerhafte GeoPackage-Ausgaben und bestehende Rechenfunktionen unverändert
 category=Analysis
 icon=icon.png
 experimental=False

@@ -27,7 +27,7 @@ def default_folder(project=None,context=None):
     home=project.homePath() if project else ''
     if home and not is_temporary_path(home,context):
         return os.path.join(path_only(home),'Waldschaetzung')
-    docs=QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation) or os.path.expanduser('~')
+    docs=QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation) or os.path.expanduser('~')
     result=os.path.join(path_only(docs),'Waldschaetzung')
     if is_temporary_path(result,context):
         raise QgsProcessingException('Bitte einen dauerhaften Zielordner außerhalb des temporären QGIS-Verzeichnisses auswählen.')
@@ -56,7 +56,7 @@ def uri(path,name):
 
 def read_named_package(path,names):
     layers=[QgsVectorLayer(uri(path,name),name,'ogr') for name in names]
-    if not all(l.isValid() for l in layers):
+    if not all(item_layer.isValid() for item_layer in layers):
         raise QgsProcessingException('GeoPackage unvollständig: '+path)
     return layers
 
@@ -76,12 +76,12 @@ def save_named_package(path,names,layers,context,feedback,permanent=True):
             opts=QgsVectorFileWriter.SaveVectorOptions()
             opts.driverName='GPKG';opts.layerName=name
             opts.layerOptions=['SPATIAL_INDEX=YES'] if layer.isSpatial() else []
-            opts.actionOnExistingFile=(QgsVectorFileWriter.CreateOrOverwriteFile if i==0 else QgsVectorFileWriter.CreateOrOverwriteLayer)
+            opts.actionOnExistingFile=(QgsVectorFileWriter.ActionOnExistingFile.CreateOrOverwriteFile if i==0 else QgsVectorFileWriter.ActionOnExistingFile.CreateOrOverwriteLayer)
             ret=QgsVectorFileWriter.writeAsVectorFormatV3(layer,stage,context.transformContext(),opts)
-            if ret[0]!=QgsVectorFileWriter.NoError:
+            if ret[0]!=QgsVectorFileWriter.WriterError.NoError:
                 raise QgsProcessingException('GeoPackage konnte nicht gespeichert werden: '+str(ret))
         staged=read_named_package(stage,names)
-        if [l.featureCount() for l in staged]!=[l.featureCount() for l in layers]:
+        if [item_layer.featureCount() for item_layer in staged]!=[item_layer.featureCount() for item_layer in layers]:
             raise QgsProcessingException('Vollständigkeitsprüfung des GeoPackage fehlgeschlagen.')
         del staged
         if os.path.exists(path):raise QgsProcessingException('Zieldatei existiert bereits: '+path)

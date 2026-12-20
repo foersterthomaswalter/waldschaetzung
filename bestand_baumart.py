@@ -127,7 +127,7 @@ def apply_species_style(layer):
     from .presentation import style_inventory,configure_table
     configure_table(layer)
     if any(n in layer.fields().names() for n in ('Baumhoehe','hoehe_m')):
-        style_inventory(layer,'Baumkataster' if layer.geometryType()==QgsWkbTypes.PointGeometry else 'Baumkronen')
+        style_inventory(layer,'Baumkataster' if layer.geometryType()==QgsWkbTypes.GeometryType.PointGeometry else 'Baumkronen')
         return
     idx = layer.fields().indexOf('baumart')
     unique_vals = sorted([str(v) for v in layer.uniqueValues(idx) if not QgsVariantUtils.isNull(v)]) if idx >= 0 else []
@@ -136,7 +136,7 @@ def apply_species_style(layer):
         label = str(val)
         hex_col = '#9e9e9e' if label == 'Nicht klassifiziert' else get_species_color(label)
         c = QColor(hex_col)
-        if layer.geometryType() == QgsWkbTypes.PointGeometry:
+        if layer.geometryType() == QgsWkbTypes.GeometryType.PointGeometry:
             sym = QgsMarkerSymbol.createSimple({
                 'name': 'circle', 'color': hex_col, 'outline_color': '#333333',
                 'outline_width': '0.15', 'size': '2.0'})
@@ -416,13 +416,13 @@ class CrownClickMapTool(QgsMapTool):
         super().__init__(canvas)
         self.canvas = canvas
         self.get_crown_layer = get_crown_layer_fn
-        self.setCursor(Qt.CrossCursor)
+        self.setCursor(Qt.CursorShape.CrossCursor)
 
     def canvasReleaseEvent(self, event):
-        if event.button() == Qt.RightButton:
+        if event.button() == Qt.MouseButton.RightButton:
             self.finishedPicking.emit()
             return
-        if event.button() != Qt.LeftButton:
+        if event.button() != Qt.MouseButton.LeftButton:
             return
 
         map_pt = self.toMapCoordinates(event.pos())
@@ -448,7 +448,7 @@ class CrownClickMapTool(QgsMapTool):
         self.crownSelected.emit(-1, None, map_pt)
 
     def keyReleaseEvent(self, event):
-        if event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Escape):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Escape):
             self.finishedPicking.emit()
 
 # =============================================================================
@@ -515,7 +515,7 @@ class CustomTreeSpeciesDialog(QgsProcessingAlgorithmDialogBase):
         # 1. UNTERSUCHUNGSGEBIET (AOI) & KRONENFLAECHEN-LAYER
         gb_crowns = QGroupBox("1. Untersuchungsgebiet, Kronenflächen und Baumpunkte")
         self.gb_crowns = gb_crowns
-        gb_crowns.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        gb_crowns.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         c_lay = QVBoxLayout(gb_crowns)
         c_lay.setSpacing(5)
         c_lay.setContentsMargins(8, 5, 8, 5)
@@ -527,7 +527,7 @@ class CustomTreeSpeciesDialog(QgsProcessingAlgorithmDialogBase):
         row_aoi.addWidget(lbl_aoi)
 
         self.cb_aoi = QgsMapLayerComboBox()
-        self.cb_aoi.setFilters(QgsMapLayerProxyModel.PolygonLayer)
+        self.cb_aoi.setFilters(QgsMapLayerProxyModel.Filter.PolygonLayer)
         self.cb_aoi.setAllowEmptyLayer(True)
         row_aoi.addWidget(self.cb_aoi, stretch=1)
 
@@ -543,7 +543,7 @@ class CustomTreeSpeciesDialog(QgsProcessingAlgorithmDialogBase):
         row_cr.addWidget(lbl_c)
 
         self.cb_crowns = QgsMapLayerComboBox()
-        self.cb_crowns.setFilters(QgsMapLayerProxyModel.PolygonLayer)
+        self.cb_crowns.setFilters(QgsMapLayerProxyModel.Filter.PolygonLayer)
         self.cb_crowns.setAllowEmptyLayer(True)
         row_cr.addWidget(self.cb_crowns, stretch=1)
 
@@ -557,7 +557,7 @@ class CustomTreeSpeciesDialog(QgsProcessingAlgorithmDialogBase):
         lbl_tops.setFixedWidth(130)
         row_tops.addWidget(lbl_tops)
         self.cb_treetops = QgsMapLayerComboBox()
-        self.cb_treetops.setFilters(QgsMapLayerProxyModel.PointLayer)
+        self.cb_treetops.setFilters(QgsMapLayerProxyModel.Filter.PointLayer)
         self.cb_treetops.setAllowEmptyLayer(True)
         self.cb_treetops.setToolTip("Baumkataster aus demselben Bestandeslauf; Quelle für Höhe, BHD, VFM und EFM")
         row_tops.addWidget(self.cb_treetops, stretch=1)
@@ -573,7 +573,7 @@ class CustomTreeSpeciesDialog(QgsProcessingAlgorithmDialogBase):
 
         # 2. BAUMARTEN & INTERAKTIVES KLICKEN
         gb_train = QGroupBox("2. Baumarten-Training (Linksklick = Waehlen | Rechtsklick = Zurueck)")
-        gb_train.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        gb_train.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         t_lay = QVBoxLayout(gb_train)
         t_lay.setSpacing(5)
         t_lay.setContentsMargins(8, 5, 8, 5)
@@ -630,7 +630,7 @@ class CustomTreeSpeciesDialog(QgsProcessingAlgorithmDialogBase):
         row_tr_out.addWidget(lbl_tr)
 
         self.file_train_out = QgsFileWidget()
-        self.file_train_out.setStorageMode(QgsFileWidget.SaveFile)
+        self.file_train_out.setStorageMode(QgsFileWidget.StorageMode.SaveFile)
         self.file_train_out.setFilter("GeoPackage (*.gpkg)")
         self.file_train_out.lineEdit().setPlaceholderText("[Optional: Trainingskronen als GIS-Layer speichern]")
         row_tr_out.addWidget(self.file_train_out, stretch=1)
@@ -646,7 +646,7 @@ class CustomTreeSpeciesDialog(QgsProcessingAlgorithmDialogBase):
 
         # 3. UAV-BILD, HOEHENMODELL & ZUSCHNITT
         gb_uav = QGroupBox("3. UAV-Bild (RGB), Normalhoehenmodell & Kronenzuschnitt")
-        gb_uav.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        gb_uav.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         u_lay = QVBoxLayout(gb_uav)
         u_lay.setSpacing(5)
         u_lay.setContentsMargins(8, 5, 8, 5)
@@ -657,7 +657,7 @@ class CustomTreeSpeciesDialog(QgsProcessingAlgorithmDialogBase):
         row_uav.addWidget(lbl_uav)
 
         self.cb_raster = QgsMapLayerComboBox()
-        self.cb_raster.setFilters(QgsMapLayerProxyModel.RasterLayer)
+        self.cb_raster.setFilters(QgsMapLayerProxyModel.Filter.RasterLayer)
         self.cb_raster.setAllowEmptyLayer(True)
         self.cb_raster.setLayer(None)
         row_uav.addWidget(self.cb_raster, stretch=1)
@@ -673,7 +673,7 @@ class CustomTreeSpeciesDialog(QgsProcessingAlgorithmDialogBase):
         row_ndom.addWidget(lbl_ndom)
 
         self.cb_ndom = QgsMapLayerComboBox()
-        self.cb_ndom.setFilters(QgsMapLayerProxyModel.RasterLayer)
+        self.cb_ndom.setFilters(QgsMapLayerProxyModel.Filter.RasterLayer)
         self.cb_ndom.setAllowEmptyLayer(True)
         row_ndom.addWidget(self.cb_ndom, stretch=1)
 
@@ -708,7 +708,7 @@ class CustomTreeSpeciesDialog(QgsProcessingAlgorithmDialogBase):
         # 4. ERGEBNISLAYER
         gb_out = QGroupBox("4. Ergebnislayer (wird nach 'Starte' geladen + Bestandes-Bilanz im Protokoll)")
         self.gb_out=gb_out
-        gb_out.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        gb_out.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         o_lay = QHBoxLayout(gb_out)
         o_lay.setContentsMargins(8, 5, 8, 5)
 
@@ -717,7 +717,7 @@ class CustomTreeSpeciesDialog(QgsProcessingAlgorithmDialogBase):
         o_lay.addWidget(lbl_out)
 
         self.file_out = QgsFileWidget()
-        self.file_out.setStorageMode(QgsFileWidget.SaveFile)
+        self.file_out.setStorageMode(QgsFileWidget.StorageMode.SaveFile)
         self.file_out.setFilter("GeoPackage (*.gpkg)")
         self.file_out.lineEdit().setPlaceholderText("[Automatisch dauerhaft speichern]")
         o_lay.addWidget(self.file_out, stretch=1)
@@ -727,7 +727,7 @@ class CustomTreeSpeciesDialog(QgsProcessingAlgorithmDialogBase):
         lbl_out_tops.setFixedWidth(130)
         row_out_tops.addWidget(lbl_out_tops)
         self.file_out_tops = QgsFileWidget()
-        self.file_out_tops.setStorageMode(QgsFileWidget.SaveFile)
+        self.file_out_tops.setStorageMode(QgsFileWidget.StorageMode.SaveFile)
         self.file_out_tops.setFilter("GeoPackage (*.gpkg)")
         self.file_out_tops.lineEdit().setPlaceholderText("[Automatisch neben Kronenergebnis speichern]")
         row_out_tops.addWidget(self.file_out_tops, stretch=1)
@@ -795,12 +795,12 @@ class CustomTreeSpeciesDialog(QgsProcessingAlgorithmDialogBase):
         for lyr in QgsProject.instance().mapLayers().values():
             lname = lyr.name().lower()
             if isinstance(lyr, QgsVectorLayer):
-                if lyr.geometryType() == QgsWkbTypes.PolygonGeometry and ('aoi' in lname or 'gebiet' in lname or 'grenze' in lname):
+                if lyr.geometryType() == QgsWkbTypes.GeometryType.PolygonGeometry and ('aoi' in lname or 'gebiet' in lname or 'grenze' in lname):
                     self.cb_aoi.setLayer(lyr)
-                elif (lyr.geometryType() == QgsWkbTypes.PolygonGeometry and
+                elif (lyr.geometryType() == QgsWkbTypes.GeometryType.PolygonGeometry and
                       ('voronoi' in lname or 'kronenflaechen' in lname or 'kronenflächen' in lname or 'baumkronen' in lname)):
                     crown_candidates.append(lyr)
-                if (lyr.geometryType() == QgsWkbTypes.PointGeometry and
+                if (lyr.geometryType() == QgsWkbTypes.GeometryType.PointGeometry and
                     {'baum_id','Baumhoehe','BHD','VFM'}.issubset(lyr.fields().names())):
                     point_candidates.append(lyr)
             elif isinstance(lyr, QgsRasterLayer):
@@ -835,7 +835,7 @@ class CustomTreeSpeciesDialog(QgsProcessingAlgorithmDialogBase):
 
         if poly_geom is not None and crown_lyr is not None:
             self.samples = [s for s in self.samples if not (s['fid'] == fid and self._remove_rb(s))]
-            rb = QgsRubberBand(self.canvas, QgsWkbTypes.PolygonGeometry)
+            rb = QgsRubberBand(self.canvas, QgsWkbTypes.GeometryType.PolygonGeometry)
             fill_col = QColor(col)
             fill_col.setAlpha(140)
             rb.setColor(fill_col)
@@ -844,9 +844,9 @@ class CustomTreeSpeciesDialog(QgsProcessingAlgorithmDialogBase):
             rb.setToGeometry(poly_geom, crown_lyr)
             wkt_str = poly_geom.asWkt()
         else:
-            rb = QgsRubberBand(self.canvas, QgsWkbTypes.PointGeometry)
+            rb = QgsRubberBand(self.canvas, QgsWkbTypes.GeometryType.PointGeometry)
             rb.setColor(col)
-            rb.setIcon(QgsRubberBand.ICON_CIRCLE)
+            rb.setIcon(QgsRubberBand.IconType.ICON_CIRCLE)
             rb.setIconSize(12)
             rb.addPoint(map_pt, True)
             wkt_str = ""
@@ -986,7 +986,7 @@ class CustomTreeSpeciesDialog(QgsProcessingAlgorithmDialogBase):
             if wkt and crown_lyr:
                 geom = QgsGeometry.fromWkt(wkt)
                 if not geom.isEmpty():
-                    rb = QgsRubberBand(self.canvas, QgsWkbTypes.PolygonGeometry)
+                    rb = QgsRubberBand(self.canvas, QgsWkbTypes.GeometryType.PolygonGeometry)
                     fc = QColor(col)
                     fc.setAlpha(140)
                     rb.setColor(fc)
@@ -1071,7 +1071,7 @@ class CustomTreeSpeciesDialog(QgsProcessingAlgorithmDialogBase):
         path, _ = QFileDialog.getOpenFileName(self, "Baumpunkte (Bestand) laden", "", "Vektordateien (*.gpkg *.shp *.geojson);;Alle Dateien (*.*)")
         if path:
             lyr = QgsVectorLayer(path, os.path.splitext(os.path.basename(path))[0], "ogr")
-            if lyr.isValid() and lyr.geometryType() == QgsWkbTypes.PointGeometry:
+            if lyr.isValid() and lyr.geometryType() == QgsWkbTypes.GeometryType.PointGeometry:
                 QgsProject.instance().addMapLayer(lyr)
                 self.cb_treetops.setLayer(lyr)
             else:
@@ -1173,7 +1173,7 @@ class CustomTreeSpeciesDialog(QgsProcessingAlgorithmDialogBase):
         package_path=self._package_update_path
         if package_path and QMessageBox.question(self,'Baumarten aktualisieren',
               'Baumarten und Baumartenanteile in diesem bestehenden GeoPackage aktualisieren? Originalwerte und Geometrien bleiben erhalten.',
-              QMessageBox.Yes | QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:return
+              QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)!=QMessageBox.StandardButton.Yes:return
         self._running = True
         self.btn_back.setEnabled(False)
         self.showLog()
@@ -1292,7 +1292,7 @@ class InteractiveForestInventoryAlgorithm(QgsProcessingAlgorithm):
         return 'baumart'
 
     def flags(self):
-        return super().flags() | QgsProcessingAlgorithm.FlagHideFromToolbox | QgsProcessingAlgorithm.FlagHideFromModeler
+        return super().flags() | QgsProcessingAlgorithm.Flag.FlagHideFromToolbox | QgsProcessingAlgorithm.Flag.FlagHideFromModeler
 
     def displayName(self):
         return self.tr('1b · Baumarten (optional)')
@@ -1319,18 +1319,18 @@ class InteractiveForestInventoryAlgorithm(QgsProcessingAlgorithm):
         return CustomTreeSpeciesDialog(self, parent)
 
     def initAlgorithm(self, config=None):
-        self.addParameter(QgsProcessingParameterVectorLayer(self.INPUT_AOI, self.tr('Untersuchungsgebiet / AOI (optional)'), [QgsProcessing.TypeVectorPolygon], optional=True))
-        self.addParameter(QgsProcessingParameterVectorLayer(self.INPUT_CROWNS, self.tr('Kronenflaechen-Layer (optional)'), [QgsProcessing.TypeVectorPolygon], optional=True))
-        self.addParameter(QgsProcessingParameterVectorLayer(self.INPUT_TREETOPS, self.tr('Baumpunkte aus Bestandesberechnung (optional; Quelle für VFM/EFM)'), [QgsProcessing.TypeVectorPoint], optional=True))
+        self.addParameter(QgsProcessingParameterVectorLayer(self.INPUT_AOI, self.tr('Untersuchungsgebiet / AOI (optional)'), [QgsProcessing.SourceType.TypeVectorPolygon], optional=True))
+        self.addParameter(QgsProcessingParameterVectorLayer(self.INPUT_CROWNS, self.tr('Kronenflaechen-Layer (optional)'), [QgsProcessing.SourceType.TypeVectorPolygon], optional=True))
+        self.addParameter(QgsProcessingParameterVectorLayer(self.INPUT_TREETOPS, self.tr('Baumpunkte aus Bestandesberechnung (optional; Quelle für VFM/EFM)'), [QgsProcessing.SourceType.TypeVectorPoint], optional=True))
         self.addParameter(QgsProcessingParameterRasterLayer(self.INPUT_UAV, self.tr('UAV RGB Bild')))
         self.addParameter(QgsProcessingParameterRasterLayer(self.INPUT_NDOM, self.tr('Normalhoehenmodell (optional)'), optional=True))
-        self.addParameter(QgsProcessingParameterNumber(self.MIN_HEIGHT, self.tr('Mindesthoehe Krone (m)'), type=QgsProcessingParameterNumber.Double, defaultValue=4.0))
+        self.addParameter(QgsProcessingParameterNumber(self.MIN_HEIGHT, self.tr('Mindesthoehe Krone (m)'), type=QgsProcessingParameterNumber.Type.Double, defaultValue=4.0))
         self.addParameter(QgsProcessingParameterBoolean(self.CLIP_TO_REAL_CROWN, self.tr('Auf echte Kronen-Polygone zuschneiden'), defaultValue=True))
         self.addParameter(QgsProcessingParameterString(self.SAMPLES_JSON, self.tr('Trainingsdaten JSON'), defaultValue=''))
         self.addParameter(QgsProcessingParameterString(self.PROJECT_CRS, self.tr('Projekt CRS'), defaultValue='EPSG:4326'))
-        self.addParameter(QgsProcessingParameterNumber(self.CROWN_RADIUS, self.tr('Kronenradius (m)'), type=QgsProcessingParameterNumber.Double, defaultValue=2.5))
-        self.addParameter(QgsProcessingParameterFeatureSink(self.OUTPUT_CROWNS, self.tr('Erkannte Baumarten & Vorrat'), type=QgsProcessing.TypeVectorPolygon))
-        self.addParameter(QgsProcessingParameterFeatureSink(self.OUTPUT_TREETOPS, self.tr('Baumpunkte mit Baumarten'), type=QgsProcessing.TypeVectorPoint, optional=True, createByDefault=False))
+        self.addParameter(QgsProcessingParameterNumber(self.CROWN_RADIUS, self.tr('Kronenradius (m)'), type=QgsProcessingParameterNumber.Type.Double, defaultValue=2.5))
+        self.addParameter(QgsProcessingParameterFeatureSink(self.OUTPUT_CROWNS, self.tr('Erkannte Baumarten & Vorrat'), type=QgsProcessing.SourceType.TypeVectorPolygon))
+        self.addParameter(QgsProcessingParameterFeatureSink(self.OUTPUT_TREETOPS, self.tr('Baumpunkte mit Baumarten'), type=QgsProcessing.SourceType.TypeVectorPoint, optional=True, createByDefault=False))
 
     def check_run_ids(self, tops, crowns, feedback):
         """Prevent mixing results from different Bestand runs; old runs use geometry check."""
@@ -1466,7 +1466,7 @@ class InteractiveForestInventoryAlgorithm(QgsProcessingAlgorithm):
             nf = QgsFeature(fields)
             nf.setGeometry(orig.geometry())
             nf.setAttributes(attrs)
-            if not sink.addFeature(nf, QgsFeatureSink.FastInsert):
+            if not sink.addFeature(nf, QgsFeatureSink.Flag.FastInsert):
                 raise QgsProcessingException('Klassifizierter Baumpunkt konnte nicht gespeichert werden.')
         del sink
         return dest
@@ -1522,7 +1522,7 @@ class InteractiveForestInventoryAlgorithm(QgsProcessingAlgorithm):
             raise QgsProcessingException('Bitte getrennte Ergebnisdateien wählen und keine Eingabedatei überschreiben.')
         if not uav_lyr or not uav_lyr.isValid():
             raise QgsProcessingException('UAV-Bild ist ungueltig.')
-        if uav_lyr.crs().isGeographic() or uav_lyr.crs().mapUnits() != QgsUnitTypes.DistanceMeters:
+        if uav_lyr.crs().isGeographic() or uav_lyr.crs().mapUnits() != QgsUnitTypes.DistanceUnit.DistanceMeters:
             raise QgsProcessingException('Das UAV-Bild muss in einem projizierten CRS mit Metern vorliegen.')
         if len(samples) < 2:
             raise QgsProcessingException('Bitte mindestens 2 Trainingsbaeume auswaehlen.')
@@ -1646,7 +1646,7 @@ class InteractiveForestInventoryAlgorithm(QgsProcessingAlgorithm):
                         if to_out_crs:
                             real_poly.transform(to_out_crs)
                         real_poly = real_poly.intersection(geom)
-                        if not real_poly.isEmpty() and real_poly.type() == QgsWkbTypes.PolygonGeometry:
+                        if not real_poly.isEmpty() and real_poly.type() == QgsWkbTypes.GeometryType.PolygonGeometry:
                             out_geom = real_poly
 
                 f_vec = extract_crown_features(r, g, b, veg_mask, px_size_m, h_win=None)
@@ -1862,7 +1862,7 @@ class InteractiveForestInventoryAlgorithm(QgsProcessingAlgorithm):
         out_fields=calculation_fields(out_fields)
         sink, dest_id = self.parameterAsSink(
             parameters, self.OUTPUT_CROWNS, context, out_fields,
-            QgsWkbTypes.MultiPolygon, out_crs)
+            QgsWkbTypes.Type.MultiPolygon, out_crs)
         if sink is None:
             raise QgsProcessingException('Ergebnislayer konnte nicht angelegt werden.')
 
@@ -1902,7 +1902,7 @@ class InteractiveForestInventoryAlgorithm(QgsProcessingAlgorithm):
             geom_out = QgsGeometry(item['geom'])
             if not geom_out.isGeosValid():
                 geom_out = geom_out.makeValid()
-            if geom_out.type() != QgsWkbTypes.PolygonGeometry or geom_out.isEmpty():
+            if geom_out.type() != QgsWkbTypes.GeometryType.PolygonGeometry or geom_out.isEmpty():
                 raise QgsProcessingException('Ungültige Kronengeometrie bei Segment-ID ' + str(item['id']))
             geom_out.convertToMultiType()
             nf.setGeometry(geom_out)
@@ -1912,7 +1912,7 @@ class InteractiveForestInventoryAlgorithm(QgsProcessingAlgorithm):
                 round(item['area_m2'], 2), crown_area, height, dbh, vfm, efm,
                 round(item['kompakt'], 3), round(item['kegel'], 3)
             ])
-            if not sink.addFeature(nf, QgsFeatureSink.FastInsert):
+            if not sink.addFeature(nf, QgsFeatureSink.Flag.FastInsert):
                 raise QgsProcessingException('Kronengeometrie konnte nicht gespeichert werden.')
         del sink
 

@@ -14,8 +14,8 @@ def boundary(g):
 def line_parts(g):
     if g.isEmpty():return []
     if g.isMultipart():
-        return [p for p in g.asGeometryCollection() if p.type()==QgsWkbTypes.LineGeometry]
-    return [g] if g.type()==QgsWkbTypes.LineGeometry else []
+        return [p for p in g.asGeometryCollection() if p.type()==QgsWkbTypes.GeometryType.LineGeometry]
+    return [g] if g.type()==QgsWkbTypes.GeometryType.LineGeometry else []
 
 def round_line(line, radius):
     pts=line.asPolyline()
